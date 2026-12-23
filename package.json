@@ -1,0 +1,25 @@
+{
+  "name": "agent-bridge",
+  "version": "0.4.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Ultra-lightweight local bridge, Next.js minimalist workbench, and floating HUD for Antigravity (agy) and Codex.",
+  "scripts": {
+    "server": "node server/index.mjs",
+    "server:restart": "node scripts/safe-restart.mjs",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "mcp": "node mcp-relay/index.mjs",
+    "hud:build": "bash hud/macos/build.sh",
+    "hud:open": "open hud/macos/AgentBridgeHUD.app",
+    "test:smoke": "node test/smoke.test.mjs",
+    "test:rooms": "node test/rooms.test.mjs",
+    "test": "npm run test:smoke && npm run test:rooms",
+    "doctor": "node server/doctor.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "qrcode": "^1.5.4"
+  }
+}

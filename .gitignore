@@ -1,0 +1,13 @@
+node_modules/
+web/node_modules/
+web/.next/
+web/out/
+.DS_Store
+*.log
+.env
+.env.*
+
+# macOS native app build outputs (rebuilt via `npm run hud:build`)
+hud/macos/AgentBridgeHUD.app/
+hud/macos/AppIcon.icns
+hud/macos/*.iconset/
