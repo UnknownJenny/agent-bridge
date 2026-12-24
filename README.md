@@ -1,5 +1,7 @@
 # Agent Bridge
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 极简本地多 Agent 协作桥 + 双端畅聊室 + 远程移动工作台 + macOS 悬浮监控条，专为本地深度协作使用 **Antigravity (`agy`)** 与 **Codex** 设计。
 
 > 当前版本：**`v0.4.0`** — 支持原生 Antigravity & Codex 原厂会话直连注入续聊、双端实时接力畅聊室、划词引用与独立侧边追问、原生 `/compact` 上下文压缩，以及 `agy` CLI 版本与 ACP 能力自动感知。
@@ -129,3 +131,7 @@ mkdir -p ~/.agents/skills ~/.codex/skills
 ln -sfn "<PATH_TO_AGENT_BRIDGE>/skills/agent-bridge" ~/.agents/skills/agent-bridge
 ln -sfn "<PATH_TO_AGENT_BRIDGE>/skills/agent-bridge" ~/.codex/skills/agent-bridge
 ```
+
+## License
+
+本项目基于 [MIT License](LICENSE) 开源。你可以自由使用、修改、分发和用于商业用途，仅需保留原版权与许可声明。
