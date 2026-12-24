@@ -1117,6 +1117,66 @@ export class RoomManager {
     return lines.length ? `\n\n[畅聊室此前对话摘要，供你恢复上下文]\n${lines.join("\n\n")}` : "";
   }
 
+  /**
+   * Collect room messages that happened since `speaker` last spoke (e.g. when the user
+   * directly @mentioned the other agent for 1+ turns), so both agents always share
+   * continuous group-chat memory.
+   */
+  #unseenRecap(room, speaker, excludeMsgId = null) {
+    const msgs = room.messages || [];
+    let lastIdx = -1;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].sender === speaker && !msgs[i].streaming && !msgs[i].failed) {
+        lastIdx = i;
+        break;
+      }
+    }
+    const missed = msgs
+      .slice(lastIdx + 1)
+      .filter(
+        (m) =>
+          m.id !== excludeMsgId &&
+          m.sender !== "system" &&
+          !m.streaming &&
+          String(m.text || "").trim(),
+      )
+      .slice(-8);
+    if (missed.length === 0) return "";
+    const lines = missed.map((m) => {
+      const who = m.sender === "user" ? "用户" : m.sender === "codex" ? "Codex" : "Antigravity";
+      return `【${who}】${String(m.text).slice(0, 1200)}`;
+    });
+    return `[畅聊室期间新增对话，供你同步上下文]\n${lines.join("\n\n")}\n\n`;
+  }
+
+  /**
+   * Parse inline `@Codex` / `@Gemini` / `@Agy` / `@Antigravity` / `@Both` mentions
+   * in a room message so users can directly address a specific agent without switching dropdowns.
+   */
+  #parseDirectMention(userText, fallbackTarget = "both") {
+    const raw = String(userText || "").trim();
+    if (!raw) return { target: fallbackTarget, firstSpeaker: null };
+    // Match leading @mention(s) or standalone @Agent tokens
+    const leadingRe = /^(?:@(codex|gemini|agy|antigravity|both|all|双端)(?=$|[\s,，:：。.!！?？]))+/i;
+    const tokenRe = /(?:^|[\s(（\[【])@(codex|gemini|agy|antigravity|both|all|双端)(?=$|[\s,，:：。.!！?？)）\]】])/gi;
+    const tokens = [];
+    const scanText = leadingRe.test(raw) ? raw : raw;
+    let m;
+    while ((m = tokenRe.exec(scanText)) !== null) {
+      const k = m[1].toLowerCase();
+      if (k === "codex") tokens.push("codex");
+      else if (k === "gemini" || k === "agy" || k === "antigravity") tokens.push("antigravity");
+      else tokens.push("both");
+    }
+    if (tokens.length === 0) return { target: fallbackTarget, firstSpeaker: null };
+    const uniq = Array.from(new Set(tokens));
+    if (uniq.includes("both") || (uniq.includes("codex") && uniq.includes("antigravity"))) {
+      const first = tokens.find((t) => t === "codex" || t === "antigravity") || null;
+      return { target: "both", firstSpeaker: first };
+    }
+    return { target: uniq[0], firstSpeaker: uniq[0] };
+  }
+
   /** Continue relaying: resumes the exact interrupted speaker if a turn was cut off, otherwise hands off to the other agent. */
   continueRoom(id) {
     const room = this.rooms.get(id);
@@ -1285,7 +1345,11 @@ export class RoomManager {
 
     const agyBin = findAgyBinary();
     const startTurn = room.turnCount;
-    const isSingle = (target === "antigravity" || target === "codex") && !chain;
+    const parsedMention = !silentUser
+      ? this.#parseDirectMention(userText, target)
+      : { target, firstSpeaker: null };
+    const effectiveTarget = parsedMention.target;
+    const isSingle = (effectiveTarget === "antigravity" || effectiveTarget === "codex") && !chain;
     const budget = isSingle ? 1 : Math.min(HARD_TURN_CAP, Math.max(1, Number(extraTurns || room.maxTurns || 30)));
 
     const rt = this.#runtime(id);
@@ -1298,8 +1362,16 @@ export class RoomManager {
     const carriedBlock = carried.length ? `\n\n[人类插话]\n${carried.map((t) => `- ${t}`).join("\n")}` : "";
 
     const cleanQuotes = normalizeQuotes(quotes);
+    let userMsgId = null;
     if (!silentUser) {
-      const userMsg = { id: `rm_${id6()}`, sender: "user", target, text: userText, createdAtMs: Date.now() };
+      userMsgId = `rm_${id6()}`;
+      const userMsg = {
+        id: userMsgId,
+        sender: "user",
+        target: effectiveTarget,
+        text: userText,
+        createdAtMs: Date.now(),
+      };
       if (cleanQuotes.length > 0) userMsg.quotes = cleanQuotes;
       room.messages.push(userMsg);
     }
@@ -1311,22 +1383,25 @@ export class RoomManager {
     this.onUpdate?.("room_updated");
 
     let currentSpeaker =
-      target === "antigravity" || target === "codex"
-        ? target
-        : room.turnCount === 0
-          ? room.firstSpeaker
-          : (() => {
-              const last = [...room.messages].reverse().find((m) => m.sender === "codex" || m.sender === "antigravity");
-              return last?.sender === "codex" ? "antigravity" : "codex";
-            })();
+      effectiveTarget === "antigravity" || effectiveTarget === "codex"
+        ? effectiveTarget
+        : parsedMention.firstSpeaker
+          ? parsedMention.firstSpeaker
+          : room.turnCount === 0
+            ? room.firstSpeaker
+            : (() => {
+                const last = [...room.messages].reverse().find((m) => m.sender === "codex" || m.sender === "antigravity");
+                return last?.sender === "codex" ? "antigravity" : "codex";
+              })();
 
     const modeBlock =
       room.modeInstructions && room.turnCount === 0 ? `\n\n[协作模式：${room.modeName}]\n${room.modeInstructions}` : "";
     const quotePrefix = formatQuotesForPrompt(cleanQuotes);
+    const unseenPrefix = !silentUser ? this.#unseenRecap(room, currentSpeaker, userMsgId) : "";
     const isSlashCmd = /^\s*\/[a-z0-9_-]+(?:\s|$)/i.test(userText || "");
     let pendingInput = isSlashCmd
       ? `${userText.trim()}${quotePrefix ? `\n\n${quotePrefix.trim()}` : ""}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}`
-      : `${quotePrefix}${userText}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}`;
+      : `${unseenPrefix}${quotePrefix}${userText}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}`;
     let draft = null;
 
     try {

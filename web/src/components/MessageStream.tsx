@@ -1,7 +1,17 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, History, MessageSquarePlus, Quote } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  CornerUpLeft,
+  History,
+  MessageSquarePlus,
+  Quote,
+  RotateCcw,
+} from "lucide-react";
 import type {
   BridgeMessage,
   BridgePeer,
@@ -31,6 +41,10 @@ interface MessageStreamProps {
   onZoomImage: (src: string) => void;
   onQuote: (quote: QuoteItem) => void;
   onSideAsk: (quote: QuoteItem) => void;
+  onReuseText?: (text: string) => void;
+  onAskOtherAgent?: (targetAgent: "codex" | "antigravity", quote: QuoteItem) => void;
+  onRetryFailed?: () => void;
+  onToast?: (msg: string) => void;
   hasMoreHistory?: boolean;
   remainingHistoryCount?: number;
   loadingMoreHistory?: boolean;
@@ -100,6 +114,10 @@ export function MessageStream({
   onZoomImage,
   onQuote,
   onSideAsk,
+  onReuseText,
+  onAskOtherAgent,
+  onRetryFailed,
+  onToast,
   hasMoreHistory = false,
   remainingHistoryCount = 0,
   loadingMoreHistory = false,
@@ -114,9 +132,24 @@ export function MessageStream({
   const [approvalDrafts, setApprovalDrafts] = useState<Record<string, string>>({});
   const [logScope, setLogScope] = useState<"current" | "all">("current");
   const [selPop, setSelPop] = useState<SelectionPopover | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const prevLenRef = useRef(0);
   const restoredKeyRef = useRef("");
   const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const copyMessage = useCallback(
+    async (key: string, text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedKey(key);
+        onToast?.("已复制消息");
+        setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
+      } catch {
+        onToast?.("复制失败");
+      }
+    },
+    [onToast],
+  );
 
   const inspectSelection = useCallback(() => {
     if (centerView !== "chat") {
@@ -571,7 +604,29 @@ export function MessageStream({
                             <span>·</span>
                             <span>{clockTime(msg.createdAtMs) || relTime(msg.createdAtMs)}</span>
                           </div>
-                          <div className="flex items-center gap-1 opacity-75 transition md:opacity-0 md:group-hover/msg:opacity-100">
+                          <div className="flex items-center gap-0.5 opacity-75 transition md:opacity-0 md:group-hover/msg:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => copyMessage(`ru_${msg.id}`, msg.text || "")}
+                              title="复制消息"
+                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                            >
+                              {copiedKey === `ru_${msg.id}` ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            {onReuseText && (
+                              <button
+                                type="button"
+                                onClick={() => onReuseText(msg.text || "")}
+                                title="填入输入框重新编辑"
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                              >
+                                <CornerUpLeft className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>
@@ -672,6 +727,18 @@ export function MessageStream({
                             >
                               <button
                                 type="button"
+                                onClick={() => copyMessage(`ra_${msg.id}`, msg.text || "")}
+                                title="复制本轮内容"
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                              >
+                                {copiedKey === `ra_${msg.id}` ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() =>
                                   onQuote({
                                     id: `q_${Date.now()}`,
@@ -702,6 +769,41 @@ export function MessageStream({
                               >
                                 <MessageSquarePlus className="h-3.5 w-3.5" />
                               </button>
+                              {onAskOtherAgent && (msg.sender === "codex" || msg.sender === "antigravity") && !msg.failed && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onAskOtherAgent(
+                                      msg.sender === "codex" ? "antigravity" : "codex",
+                                      {
+                                        id: `q_${Date.now()}`,
+                                        text: (msg.text || "").slice(0, 1500),
+                                        source: msgSource,
+                                        sender: msg.sender,
+                                        turnStep: step,
+                                      },
+                                    )
+                                  }
+                                  title={
+                                    msg.sender === "codex"
+                                      ? "引用并点名 @Gemini 回应"
+                                      : "引用并点名 @Codex 回应"
+                                  }
+                                  className="inline-flex h-6 items-center rounded-full px-1.5 text-[11px] font-medium text-[var(--muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                                >
+                                  {msg.sender === "codex" ? "@Gemini" : "@Codex"}
+                                </button>
+                              )}
+                              {msg.failed && onRetryFailed && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRetryFailed()}
+                                  title="重试本轮"
+                                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--danger)] transition hover:bg-[var(--danger-soft)]"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           )}
 
@@ -799,6 +901,60 @@ export function MessageStream({
                         data-quote-sender="user"
                         className="max-w-[85%] rounded-2xl rounded-br-[6px] bg-[var(--msg-user-bg)] px-4 py-3.5 md:max-w-[78%] md:px-5"
                       >
+                        <div className="mb-1 flex items-center justify-end gap-0.5 opacity-75 transition md:opacity-0 md:group-hover/msg:opacity-100">
+                          <button
+                            type="button"
+                            onClick={() => copyMessage(`pu_${i}`, t.text || "")}
+                            title="复制消息"
+                            className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                          >
+                            {copiedKey === `pu_${i}` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          {onReuseText && (
+                            <button
+                              type="button"
+                              onClick={() => onReuseText(t.text || "")}
+                              title="填入输入框重新编辑"
+                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                            >
+                              <CornerUpLeft className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onQuote({
+                                id: `q_${Date.now()}`,
+                                text: (t.text || "").slice(0, 1500),
+                                source: userSource,
+                                sender: "user",
+                              })
+                            }
+                            title="引用本条消息"
+                            className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                          >
+                            <Quote className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSideAsk({
+                                id: `q_${Date.now()}`,
+                                text: (t.text || "").slice(0, 1500),
+                                source: userSource,
+                                sender: "user",
+                              })
+                            }
+                            title="侧边追问"
+                            className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                          >
+                            <MessageSquarePlus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                         <QuoteList quotes={t.quotes} className="mb-2.5" />
                         {t.text && (
                           <MarkdownView text={t.text} raw={!mdPreview} onZoomImage={onZoomImage} />
@@ -830,6 +986,18 @@ export function MessageStream({
                         </div>
                         {!t.streaming && t.text && (
                           <div className="flex items-center gap-0.5 opacity-80 transition md:opacity-0 md:group-hover/msg:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => copyMessage(`pa_${i}`, t.text || "")}
+                              title="复制本条回复"
+                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+                            >
+                              {copiedKey === `pa_${i}` ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
                             <button
                               type="button"
                               onClick={() =>

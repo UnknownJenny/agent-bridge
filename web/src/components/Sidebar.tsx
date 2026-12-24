@@ -27,16 +27,18 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { BridgePeer, BridgeRoom, SidebarFilter, WorkspacePrefs } from "@/lib/types";
+import type { BridgePeer, BridgeRoom, QuotaSnapshot, SidebarFilter, WorkspacePrefs } from "@/lib/types";
 import { postJson, relTime } from "@/lib/api";
 import { useProjectGroups } from "@/lib/useProjectGroups";
 import { AgentAvatar } from "./AgentAvatar";
+import { QuotaStrip } from "./QuotaStrip";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 
 interface SidebarProps {
   rooms: BridgeRoom[];
   peers: BridgePeer[];
   workspacePrefs: WorkspacePrefs;
+  quota?: QuotaSnapshot;
   connected: boolean;
   selectedRoomId: string | null;
   selectedPeerId: string | null;
@@ -61,6 +63,7 @@ export function Sidebar({
   rooms,
   peers,
   workspacePrefs,
+  quota,
   connected,
   selectedRoomId,
   selectedPeerId,
@@ -816,8 +819,13 @@ export function Sidebar({
         </div>
       )}
 
+      {/* Compact Dual Quota Strip (Codex & Agy remaining %) */}
+      <div className="border-t border-[var(--border)] px-3 pt-2.5 pb-1.5">
+        <QuotaStrip quota={quota} compact onRefreshed={onRefresh} onToast={onToast} />
+      </div>
+
       {/* Unified Minimal Sidebar Footer */}
-      <div className="flex items-center gap-2 border-t border-[var(--border)] p-3">
+      <div className="flex items-center gap-2 px-3 pt-1 pb-3">
         <button
           type="button"
           onClick={onOpenRemote}

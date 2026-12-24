@@ -93,13 +93,18 @@ cat > "$APP/Contents/Info.plist" << EOF
   <key>CFBundleName</key>
   <string>Agent Bridge</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>0.4.1</string>
 ${ICON_PLIST}
 </dict>
 </plist>
 EOF
 
-echo "Compiling native macOS floating HUD..."
+# Bundle official Codex & Antigravity avatar icons for the Notch dual-capsule HUD
+AVATAR_DIR="$DIR/../../web/public/avatars"
+if [ -f "$AVATAR_DIR/codex.png" ]; then cp "$AVATAR_DIR/codex.png" "$RES/codex.png"; fi
+if [ -f "$AVATAR_DIR/antigravity.png" ]; then cp "$AVATAR_DIR/antigravity.png" "$RES/antigravity.png"; fi
+
+echo "Compiling native macOS Notch dual-capsule HUD..."
 swiftc -O -framework AppKit -framework SwiftUI -framework WebKit "$DIR/AgentBridgeHUD.swift" -o "$BIN"
 touch "$APP"
 echo "Built: $APP"

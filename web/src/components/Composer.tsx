@@ -57,7 +57,54 @@ interface ComposerProps {
   onCompact?: (target?: RoomTarget) => Promise<void>;
   onContinueRoom: () => Promise<void>;
   onStopRoom: () => Promise<void>;
+  externalDraft?: { id: number; text: string } | null;
 }
+
+type MentionEntry =
+  | {
+      kind: "agent";
+      id: string;
+      insert: string;
+      label: string;
+      description: string;
+      agent: "codex" | "antigravity" | "both";
+      keywords: string;
+    }
+  | {
+      kind: "peer";
+      id: string;
+      peer: BridgePeer;
+    };
+
+const ROOM_AGENT_MENTIONS: Array<Extract<MentionEntry, { kind: "agent" }>> = [
+  {
+    kind: "agent",
+    id: "__agent_codex__",
+    insert: "@Codex ",
+    label: "@Codex",
+    description: "点名 Codex 回答本轮（不触发自动接力）",
+    agent: "codex",
+    keywords: "codex gpt openai",
+  },
+  {
+    kind: "agent",
+    id: "__agent_gemini__",
+    insert: "@Gemini ",
+    label: "@Gemini",
+    description: "点名 Antigravity / Gemini 回答本轮",
+    agent: "antigravity",
+    keywords: "gemini agy antigravity",
+  },
+  {
+    kind: "agent",
+    id: "__agent_both__",
+    insert: "@双端 ",
+    label: "@双端",
+    description: "由 Antigravity 与 Codex 双端自动接力",
+    agent: "both",
+    keywords: "both all 双端 接力",
+  },
+];
 
 export function Composer({
   room,
@@ -77,6 +124,7 @@ export function Composer({
   onCompact,
   onContinueRoom,
   onStopRoom,
+  externalDraft,
 }: ComposerProps) {
   const draftKey = `agent-bridge:draft:${room?.id || peer?.id || "__global__"}`;
   const [text, setText] = useState("");
@@ -159,10 +207,39 @@ export function Composer({
     el.style.height = `${Math.max(minH, Math.min(maxH, el.scrollHeight))}px`;
   }, [text, expanded]);
 
-  const mentionCandidates = useMemo(() => {
+  // Apply externally injected draft (e.g., reuse message or @other agent follow-up)
+  const lastExternalDraftIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalDraft || externalDraft.id === lastExternalDraftIdRef.current) return;
+    lastExternalDraftIdRef.current = externalDraft.id;
+    setText(externalDraft.text);
+    try {
+      localStorage.setItem(draftKey, externalDraft.text);
+    } catch {}
+    setMentionQuery(null);
+    setSlashQuery(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, [externalDraft, draftKey]);
+
+  const mentionCandidates = useMemo<MentionEntry[]>(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.toLowerCase();
-    return peers
+    const agentItems: MentionEntry[] = room
+      ? ROOM_AGENT_MENTIONS.filter(
+          (a) =>
+            !q ||
+            a.label.toLowerCase().includes(q) ||
+            a.keywords.includes(q) ||
+            a.description.toLowerCase().includes(q),
+        )
+      : [];
+    const peerItems: MentionEntry[] = peers
       .filter((p) => p.id !== peer?.id && !mentions.includes(p.id))
       .filter(
         (p) =>
@@ -171,8 +248,10 @@ export function Composer({
           (p.project || "").toLowerCase().includes(q) ||
           p.client.toLowerCase().includes(q),
       )
-      .slice(0, 8);
-  }, [mentionQuery, peers, peer?.id, mentions]);
+      .slice(0, 6)
+      .map((p) => ({ kind: "peer", id: p.id, peer: p }));
+    return [...agentItems, ...peerItems];
+  }, [mentionQuery, room, peers, peer?.id, mentions]);
 
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return [];
@@ -245,7 +324,24 @@ export function Composer({
     }
   };
 
-  const pickMention = (p: BridgePeer) => {
+  const pickMention = (entry: MentionEntry) => {
+    if (entry.kind === "agent") {
+      const nextText = text.replace(/@([^\s@]*)$/, entry.insert);
+      setText(nextText);
+      try {
+        localStorage.setItem(draftKey, nextText);
+      } catch {}
+      setMentionQuery(null);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      });
+      return;
+    }
+    const p = entry.peer;
     setMentions((prev) => (prev.includes(p.id) ? prev : [...prev, p.id]));
     const cleaned = text.replace(/@([^\s@]*)$/, "");
     updateText(cleaned);
@@ -424,24 +520,68 @@ export function Composer({
           </div>
         )}
 
-        {/* @ Mention Autocomplete Popover */}
+        {/* @ Mention Autocomplete Popover (Direct @Codex/@Gemini + Cross-Session Context) */}
         {mentionQuery !== null && mentionCandidates.length > 0 && (
-          <div className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-60 overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl">
-            {mentionCandidates.map((p, idx) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => pickMention(p)}
-                className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[12.5px] ${
-                  idx === mentionIndex ? "bg-[var(--bg-soft)] text-[var(--ink)]" : "text-[var(--ink-2)]"
-                }`}
-              >
-                <span className="truncate font-medium">
-                  {p.client === "antigravity" ? "Agy" : "Codex"} · {p.title}
-                </span>
-                <span className="shrink-0 text-[11px] text-[var(--muted)]">{p.project || ""}</span>
-              </button>
-            ))}
+          <div className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl">
+            {mentionCandidates.map((entry, idx) => {
+              const showAgentHeader = idx === 0 && entry.kind === "agent";
+              const showPeerHeader =
+                entry.kind === "peer" && (idx === 0 || mentionCandidates[idx - 1]?.kind === "agent");
+              return (
+                <React.Fragment key={entry.id}>
+                  {showAgentHeader && (
+                    <div className="px-2.5 pb-1 pt-0.5 text-[11px] font-semibold text-[var(--muted)]">
+                      点名 Agent 回答
+                    </div>
+                  )}
+                  {showPeerHeader && (
+                    <div
+                      className={`px-2.5 pb-1 text-[11px] font-semibold text-[var(--muted)] ${
+                        idx > 0 ? "mt-1 border-t border-[var(--border)] pt-1.5" : "pt-0.5"
+                      }`}
+                    >
+                      引用其他对话上下文
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => pickMention(entry)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[12.5px] transition ${
+                      idx === mentionIndex
+                        ? "bg-[var(--bg-soft)] text-[var(--ink)]"
+                        : "text-[var(--ink-2)] hover:bg-[var(--bg-soft)]/60"
+                    }`}
+                  >
+                    {entry.kind === "agent" ? (
+                      <>
+                        <span className="flex items-center gap-2 font-semibold text-[var(--ink)]">
+                          {entry.agent === "both" ? (
+                            <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[var(--bg-sidebar)] text-[11px]">
+                              ⚡
+                            </span>
+                          ) : (
+                            <AgentAvatar agent={entry.agent} size="xs" />
+                          )}
+                          <span>{entry.label}</span>
+                        </span>
+                        <span className="truncate text-[11.5px] text-[var(--muted)]">
+                          {entry.description}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="truncate font-medium">
+                          {entry.peer.client === "antigravity" ? "Agy" : "Codex"} · {entry.peer.title}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-[var(--muted)]">
+                          {entry.peer.project || ""}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </React.Fragment>
+              );
+            })}
           </div>
         )}
 
@@ -678,7 +818,9 @@ export function Composer({
               placeholder={
                 isRunning
                   ? "输入实时插话，当前轮结束后自动注入…（⌘↵）"
-                  : "输入指令，支持 / 斜杠指令、@ 引用对话、⌘V 贴图…（⌘↵）"
+                  : room
+                    ? "输入消息，@Codex 或 @Gemini 点名回答，支持 / 指令，⌘↵ 发送"
+                    : "输入指令，支持 / 斜杠指令、@ 引用对话、⌘V 贴图…（⌘↵）"
               }
               className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink)] outline-none placeholder:text-[var(--muted)] md:text-[14px]"
             />

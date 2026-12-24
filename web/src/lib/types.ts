@@ -235,6 +235,35 @@ export interface AgyRuntimeInfo {
   checkedAtMs?: number | null;
 }
 
+export interface QuotaWindow {
+  id: string;
+  label: string;
+  group?: string;
+  window?: string;
+  fraction: number | null;
+  percent: number | null;
+  resetAtMs: number | null;
+  expired?: boolean;
+}
+
+export interface AgentQuota {
+  available: boolean;
+  fraction: number | null;
+  percent: number | null;
+  resetAtMs: number | null;
+  headlineWindow?: string;
+  expired?: boolean;
+  windows?: QuotaWindow[];
+  summary?: string;
+  checkedAtMs?: number | null;
+}
+
+export interface QuotaSnapshot {
+  codex?: AgentQuota;
+  antigravity?: AgentQuota;
+  updatedAtMs?: number;
+}
+
 export interface BridgeState {
   nowMs?: number;
   activeModeId: string;
@@ -246,6 +275,7 @@ export interface BridgeState {
   rooms: BridgeRoom[];
   sideThreads?: SideThread[];
   modelCatalog?: ModelCatalog;
+  quota?: QuotaSnapshot;
   pendingApprovals: BridgeMessage[];
   recentMessages: BridgeMessage[];
   acpCapabilities?: {

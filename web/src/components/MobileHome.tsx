@@ -26,17 +26,20 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { BridgePeer, BridgeRoom, WorkspacePrefs } from "@/lib/types";
+import type { BridgePeer, BridgeRoom, QuotaSnapshot, WorkspacePrefs } from "@/lib/types";
 import { postJson, relTime } from "@/lib/api";
 import { useProjectGroups } from "@/lib/useProjectGroups";
 import { AgentAvatar } from "./AgentAvatar";
+import { QuotaStrip } from "./QuotaStrip";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 
 interface MobileHomeProps {
   rooms: BridgeRoom[];
   peers: BridgePeer[];
   workspacePrefs: WorkspacePrefs;
+  quota?: QuotaSnapshot;
   theme: "light" | "dark";
+  onRefresh?: () => void;
   onSelectRoom: (id: string) => void;
   onSelectPeer: (id: string, peerObj?: BridgePeer) => void;
   onNewModal: (opts?: { cwd?: string; projectId?: string; tab?: "room" | "codex" | "antigravity" }) => void;
@@ -54,7 +57,9 @@ export function MobileHome({
   rooms,
   peers,
   workspacePrefs,
+  quota,
   theme,
+  onRefresh,
   onSelectRoom,
   onSelectPeer,
   onNewModal,
@@ -410,6 +415,9 @@ export function MobileHome({
             </button>
           </div>
         </div>
+
+        {/* Dual Quota Pill Strip (Codex & Agy remaining %, zero-token) */}
+        <QuotaStrip quota={quota} onRefreshed={onRefresh} onToast={onToast} />
 
         {/* Action Row: + 新建畅聊室 + Search Circle */}
         <div className="flex items-center justify-between gap-2">

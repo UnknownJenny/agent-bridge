@@ -3,6 +3,8 @@ import QuartzCore
 import SwiftUI
 import WebKit
 
+// MARK: - Models
+
 struct BridgeMode: Decodable, Identifiable {
     let id: String
     let name: String
@@ -20,6 +22,13 @@ struct BridgePeer: Decodable, Identifiable {
     let lastSeenMs: Double?
 }
 
+struct BridgeRoom: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let status: String
+    let turnCount: Int?
+}
+
 struct BridgeMessage: Decodable, Identifiable {
     let id: String
     let fromPeerId: String
@@ -30,30 +39,84 @@ struct BridgeMessage: Decodable, Identifiable {
     let modeName: String?
 }
 
+struct QuotaWindow: Decodable, Identifiable {
+    let id: String
+    let label: String
+    let fraction: Double?
+    let percent: Int?
+    let resetAtMs: Double?
+    let expired: Bool?
+}
+
+struct AgentQuota: Decodable {
+    let available: Bool
+    let fraction: Double?
+    let percent: Int?
+    let resetAtMs: Double?
+    let expired: Bool?
+    let windows: [QuotaWindow]?
+    let summary: String?
+}
+
+struct QuotaSnapshot: Decodable {
+    let codex: AgentQuota?
+    let antigravity: AgentQuota?
+    let updatedAtMs: Double?
+}
+
 struct BridgeState: Decodable {
     let activeModeId: String
     let activeMode: BridgeMode
     let globalRequireApproval: Bool
     let modes: [BridgeMode]
     let peers: [BridgePeer]
+    let rooms: [BridgeRoom]?
+    let quota: QuotaSnapshot?
     let pendingApprovals: [BridgeMessage]
     let recentMessages: [BridgeMessage]
 }
+
+// MARK: - Store
 
 @MainActor
 final class BridgeStore: ObservableObject {
     @Published var state: BridgeState?
     @Published var connected: Bool = false
-    @Published var expanded: Bool = false
+    @Published var popoverOpen: Bool = false
+    @Published var refreshingQuota: Bool = false
+    @Published var showBadges: Bool = true
 
     let baseURL = URL(string: ProcessInfo.processInfo.environment["AGENT_BRIDGE_URL"] ?? "http://127.0.0.1:4789")!
     private var timer: Timer?
 
     init() {
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+    }
+
+    var codexRunningCount: Int {
+        let peerRun = (state?.peers ?? []).filter { $0.client == "codex" && $0.state == "running" }.count
+        let roomRun = (state?.rooms ?? []).filter { $0.status == "running" }.count
+        return peerRun + roomRun
+    }
+
+    var agyRunningCount: Int {
+        let peerRun = (state?.peers ?? []).filter { $0.client == "antigravity" && $0.state == "running" }.count
+        let roomRun = (state?.rooms ?? []).filter { $0.status == "running" }.count
+        return peerRun + roomRun
+    }
+
+    var pendingApprovalCount: Int {
+        state?.pendingApprovals.count ?? 0
+    }
+
+    func badgeWidth(isAgy: Bool) -> CGFloat {
+        if !connected { return 78 }
+        if pendingApprovalCount > 0 { return 92 }
+        let n = isAgy ? agyRunningCount : codexRunningCount
+        return n >= 10 ? 92 : 84
     }
 
     func refresh() {
@@ -66,13 +129,28 @@ final class BridgeStore: ObservableObject {
                     self.state = decoded
                     self.connected = true
                     if !hadApprovals && !decoded.pendingApprovals.isEmpty {
-                        self.expanded = true
+                        self.popoverOpen = true
                     }
                 }
             } else {
                 Task { @MainActor in
                     self.connected = false
                 }
+            }
+        }.resume()
+    }
+
+    func refreshQuota() {
+        guard !refreshingQuota else { return }
+        refreshingQuota = true
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/quota/refresh"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            Task { @MainActor in
+                self?.refreshingQuota = false
+                self?.refresh()
             }
         }.resume()
     }
@@ -100,6 +178,182 @@ final class BridgeStore: ObservableObject {
     }
 }
 
+// MARK: - Icons & Wave Animation
+
+enum CapsuleIcons {
+    static func load(_ name: String, fallbackSymbol: String) -> NSImage {
+        if let path = Bundle.main.path(forResource: name, ofType: "png"),
+           let img = NSImage(contentsOfFile: path) {
+            return img
+        }
+        return NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: name) ?? NSImage()
+    }
+
+    static let codex = load("codex", fallbackSymbol: "chevron.left.forwardslash.chevron.right")
+    static let antigravity = load("antigravity", fallbackSymbol: "sparkles")
+}
+
+/// 5-bar green sine wave; paused when idle (0 fps, zero CPU/battery overhead).
+struct CodeWave: View {
+    let moving: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !moving)) { tick in
+            let t = moving ? tick.date.timeIntervalSinceReferenceDate : 0
+            HStack(spacing: 1.5) {
+                ForEach(0..<5, id: \.self) { i in
+                    let a = sin(t * 5.2 + Double(i) * 0.96)
+                    let b = sin(t * 3.3 - Double(i) * 0.61)
+                    Capsule()
+                        .fill(Color(red: 0.45, green: 0.92, blue: 0.76))
+                        .frame(width: 2, height: 3 + abs(a * 0.68 + b * 0.32) * 10.5)
+                }
+            }
+            .frame(width: 17, height: 14)
+        }
+    }
+}
+
+func quotaColor(fraction: Double?, available: Bool) -> Color {
+    guard available, let f = fraction else { return Color.white.opacity(0.38) }
+    let pct = (f * 100).rounded()
+    if pct < 10 { return Color(red: 1.0, green: 0.34, blue: 0.34) }
+    if pct < 30 { return Color(red: 1.0, green: 0.68, blue: 0.20) }
+    return Color(red: 0.24, green: 0.90, blue: 0.56)
+}
+
+func formatReset(_ ms: Double?) -> String {
+    guard let ms, ms > 0 else { return "" }
+    let d = Date(timeIntervalSince1970: ms / 1000.0)
+    let fmt = DateFormatter()
+    fmt.dateFormat = "MM/dd HH:mm"
+    return fmt.string(from: d)
+}
+
+// MARK: - Notch Capsule Badge View
+
+struct NotchCapsuleView: View {
+    let isAgy: Bool
+    @ObservedObject var store: BridgeStore
+    var onTogglePopover: () -> Void
+    var onLayoutChange: () -> Void
+
+    private var quota: AgentQuota? {
+        isAgy ? store.state?.quota?.antigravity : store.state?.quota?.codex
+    }
+
+    private var activeCount: Int {
+        isAgy ? store.agyRunningCount : store.codexRunningCount
+    }
+
+    private var hasAlert: Bool {
+        store.pendingApprovalCount > 0
+    }
+
+    private var fraction: Double {
+        guard let q = quota, q.available, let f = q.fraction else { return 0 }
+        return max(0.015, min(1, f))
+    }
+
+    private var ringColor: Color {
+        quotaColor(fraction: quota?.fraction, available: quota?.available ?? false)
+    }
+
+    private var percentText: String {
+        guard let q = quota, q.available, let p = q.percent else { return "—" }
+        return "\(p)%"
+    }
+
+    private var tooltipText: String {
+        let prefix = isAgy ? "Antigravity" : "Codex"
+        if !store.connected { return "\(prefix) · 服务未连接" }
+        var lines: [String] = []
+        if hasAlert { lines.append("待审批 \(store.pendingApprovalCount) 条 · 点击查看") }
+        if activeCount > 0 { lines.append("\(prefix) 运行中（\(activeCount)）") }
+        if let summary = quota?.summary, !summary.isEmpty {
+            lines.append("\(prefix) · \(summary)")
+        } else {
+            lines.append("\(prefix) · 额度读取中")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        let width = store.badgeWidth(isAgy: isAgy)
+        HStack(alignment: .center, spacing: 0) {
+            Image(nsImage: isAgy ? CapsuleIcons.antigravity : CapsuleIcons.codex)
+                .renderingMode(.original)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 14, height: 14)
+                .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+
+            Spacer(minLength: 3)
+
+            Group {
+                if !store.connected {
+                    Text("离线")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(Color(red: 1.0, green: 0.42, blue: 0.42))
+                } else if hasAlert {
+                    Text(store.pendingApprovalCount > 1 ? "\(store.pendingApprovalCount)待批" : "待审批")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(Color(red: 1.0, green: 0.70, blue: 0.24))
+                } else if activeCount > 0 {
+                    HStack(alignment: .center, spacing: 3) {
+                        CodeWave(moving: true)
+                        Text("\(activeCount)")
+                            .font(.system(size: 11, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                    }
+                } else {
+                    Text(percentText)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundColor((quota?.fraction ?? 1) < 0.3 ? ringColor : .white)
+                }
+            }
+            .lineLimit(1)
+            .fixedSize()
+
+            Spacer(minLength: 3)
+
+            // Persistent mini quota ring
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.26), lineWidth: 2.0)
+                Circle()
+                    .trim(from: 0, to: (quota?.available ?? false) ? fraction : 0)
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.25), value: fraction)
+            }
+            .frame(width: 12.5, height: 12.5)
+        }
+        .padding(.horizontal, 7)
+        .frame(width: width, height: 22)
+        .background(Color.black.opacity(0.96), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    hasAlert ? Color(red: 1.0, green: 0.66, blue: 0.20) : Color.white.opacity(0.24),
+                    lineWidth: 0.9
+                )
+        )
+        .contentShape(Capsule())
+        .onTapGesture { onTogglePopover() }
+        .onChange(of: width) { _, _ in onLayoutChange() }
+        .help(tooltipText)
+    }
+}
+
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+// MARK: - Dropdown Quick Panel (below Notch)
+
 struct VisualEffectBackground: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
@@ -113,331 +367,322 @@ struct VisualEffectBackground: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-struct AgentRingBadge: View {
-    let icon: String
-    let color: Color
-    let isBusy: Bool
-    let pulse: Bool
+struct QuotaMiniCard: View {
+    let title: String
+    let icon: NSImage
+    let quota: AgentQuota?
+    let activeCount: Int
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(color.opacity(isBusy ? 0.85 : 0.28), lineWidth: isBusy ? 2.0 : 1.2)
-                .frame(width: 22, height: 22)
-                .scaleEffect(isBusy && pulse ? 1.14 : 1.0)
-                .opacity(isBusy && pulse ? 0.55 : 1.0)
-                .animation(
-                    isBusy
-                        ? .easeInOut(duration: 0.95).repeatForever(autoreverses: true)
-                        : .default,
-                    value: pulse
-                )
-            Circle()
-                .fill(color.opacity(isBusy ? 0.24 : 0.12))
-                .frame(width: 19, height: 19)
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(isBusy ? color : color.opacity(0.75))
+        let color = quotaColor(fraction: quota?.fraction, available: quota?.available ?? false)
+        let pct = (quota?.available == true && quota?.percent != nil) ? "\(quota!.percent!)%" : "—"
+        let frac = (quota?.available == true && quota?.fraction != nil) ? max(0.02, min(1, quota!.fraction!)) : 0
+        let subLabel: String = {
+            if let resetMs = quota?.resetAtMs, resetMs > Date().timeIntervalSince1970 * 1000 {
+                return "\(formatReset(resetMs)) 重置"
+            }
+            if quota?.available == true {
+                return "额度正常"
+            }
+            return "等待刷新"
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 15, height: 15)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if activeCount > 0 {
+                    Text("\(activeCount) 运行")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(Color(red: 0.34, green: 0.94, blue: 0.68))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color(red: 0.24, green: 0.90, blue: 0.56).opacity(0.16), in: Capsule())
+                }
+            }
+
+            HStack(alignment: .center, spacing: 10) {
+                ZStack {
+                    Circle().stroke(Color.white.opacity(0.20), lineWidth: 3.0)
+                    Circle()
+                        .trim(from: 0, to: frac)
+                        .stroke(color, style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 26, height: 26)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pct)
+                        .font(.system(size: 17, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Text(subLabel)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(Color.white.opacity(0.72))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+            }
         }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.085))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+        )
     }
 }
 
-struct FloatingHUDView: View {
+struct NotchPopoverView: View {
     @ObservedObject var store: BridgeStore
-    var onResize: (Bool) -> Void
     var onOpenWorkbench: () -> Void
     var onOpenInBrowser: () -> Void
-    @State private var pulse = false
-
-    private var agyBusy: Bool {
-        (store.state?.peers ?? []).contains { $0.client == "antigravity" && $0.state == "running" }
-    }
-
-    private var codexBusy: Bool {
-        (store.state?.peers ?? []).contains { $0.client == "codex" && ($0.state == "running" || $0.state == "active") }
-    }
-
-    private var liveSessions: [BridgePeer] {
-        let all = store.state?.peers ?? []
-        let active = all.filter { $0.state == "running" || $0.state == "active" }
-        return Array((active.isEmpty ? all : active).prefix(3))
-    }
-
-    private var statusText: String {
-        if !store.connected { return "离线" }
-        if let pending = store.state?.pendingApprovals.count, pending > 0 {
-            return "\(pending) 待审批"
-        }
-        if agyBusy && codexBusy { return "双端对话中" }
-        if agyBusy { return "Agy 对话中…" }
-        if codexBusy { return "Codex 活跃" }
-        return store.state?.activeMode.name ?? "就绪"
-    }
-
-    private var statusTextColor: Color {
-        if !store.connected { return .red }
-        if (store.state?.pendingApprovals.count ?? 0) > 0 { return .orange }
-        if agyBusy || codexBusy { return .green }
-        return .white.opacity(0.85)
-    }
+    var onClose: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Compact HUD Pill Bar (always visible, click anywhere on bar to toggle)
-            HStack(spacing: 8) {
-                AgentRingBadge(icon: "sparkles", color: Color(red: 0.38, green: 0.65, blue: 1.0), isBusy: agyBusy, pulse: pulse)
-                AgentRingBadge(icon: "terminal", color: Color(red: 0.25, green: 0.80, blue: 0.45), isBusy: codexBusy, pulse: pulse)
-
-                Text(statusText)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(statusTextColor)
-                    .lineLimit(1)
-
-                if store.state?.globalRequireApproval == true {
-                    Image(systemName: "checkmark.shield.fill")
-                        .font(.system(size: 11))
-                        .foregroundColor(.orange)
-                        .help("全局审批已开启")
+        VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack(alignment: .center, spacing: 8) {
+                Text("Agent Bridge")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(store.connected ? Color(red: 0.24, green: 0.90, blue: 0.56) : Color(red: 1.0, green: 0.36, blue: 0.36))
+                        .frame(width: 6.5, height: 6.5)
+                    Text(store.connected ? "已连接" : "离线")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(store.connected ? Color(red: 0.65, green: 0.96, blue: 0.80) : Color(red: 1.0, green: 0.55, blue: 0.55))
                 }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Color.white.opacity(0.09), in: Capsule())
 
-                Spacer(minLength: 4)
+                Spacer()
 
-                Image(systemName: store.expanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(.white.opacity(0.65))
-                    .frame(width: 20, height: 20)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(Circle())
+                Button {
+                    store.refreshQuota()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(store.refreshingQuota ? 0.38 : 0.9))
+                        .frame(width: 24, height: 24)
+                        .background(Color.white.opacity(0.10), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.refreshingQuota)
+                .help("刷新 Codex 与 Agy 剩余额度（0 token）")
+
+                Button { onClose() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(.white.opacity(0.85))
+                        .frame(width: 24, height: 24)
+                        .background(Color.white.opacity(0.10), in: Circle())
+                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 42)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                store.expanded.toggle()
-                onResize(store.expanded)
+
+            // Dual Quota Cards
+            HStack(spacing: 10) {
+                QuotaMiniCard(
+                    title: "Codex",
+                    icon: CapsuleIcons.codex,
+                    quota: store.state?.quota?.codex,
+                    activeCount: store.codexRunningCount
+                )
+                QuotaMiniCard(
+                    title: "Antigravity",
+                    icon: CapsuleIcons.antigravity,
+                    quota: store.state?.quota?.antigravity,
+                    activeCount: store.agyRunningCount
+                )
             }
-            .onAppear { pulse = true }
 
-            if store.expanded, let st = store.state {
-                Divider().background(Color.white.opacity(0.12))
-
-                VStack(alignment: .leading, spacing: 10) {
-                    // Pending Approval Cards (top priority)
-                    if !st.pendingApprovals.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(st.pendingApprovals) { msg in
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("审批：\(msg.fromPeerId) → \(msg.toPeerId)")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundColor(.orange)
-                                        ScrollView {
-                                            Text(msg.text)
-                                                .font(.system(size: 11))
-                                                .foregroundColor(.white.opacity(0.92))
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                        }
-                                        .frame(maxHeight: 68)
-                                        HStack {
-                                            Spacer()
-                                            Button("拒绝") { store.decide(messageId: msg.id, decision: "reject") }
-                                                .buttonStyle(.bordered)
-                                                .tint(.red)
-                                            Button("放行") { store.decide(messageId: msg.id, decision: "approve") }
-                                                .buttonStyle(.borderedProminent)
-                                                .tint(.green)
-                                        }
-                                    }
-                                    .padding(8)
-                                    .background(Color.orange.opacity(0.14))
-                                    .cornerRadius(9)
-                                }
-                            }
-                        }
-                        .frame(maxHeight: 135)
-                    }
-
-                    // Active / Live Sessions strip (Agent HUD style)
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text("正在对话 / 最近活跃")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.55))
-                            Spacer()
-                            Text("\(st.peers.count) 个会话")
-                                .font(.system(size: 10))
-                                .foregroundColor(.white.opacity(0.45))
-                        }
-                        ForEach(liveSessions) { peer in
-                            Button(action: { onOpenWorkbench() }) {
-                                HStack(spacing: 8) {
-                                    Circle()
-                                        .fill(peer.state == "running" ? Color.green : (peer.state == "active" ? Color.blue : Color.gray.opacity(0.5)))
-                                        .frame(width: 6, height: 6)
-                                    Text(peer.client == "antigravity" ? "Agy" : "Codex")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(peer.client == "antigravity" ? Color(red: 0.45, green: 0.72, blue: 1.0) : Color(red: 0.35, green: 0.85, blue: 0.52))
-                                        .frame(width: 34, alignment: .leading)
-                                    Text(peer.title ?? peer.sessionId)
+            // Pending Approvals (if any)
+            if let approvals = store.state?.pendingApprovals, !approvals.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("待人工放行 (\(approvals.count))")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(Color(red: 1.0, green: 0.72, blue: 0.26))
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(approvals) { msg in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("\(msg.fromPeerId) → \(msg.toPeerId)")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.38))
+                                    Text(msg.text)
                                         .font(.system(size: 11.5))
-                                        .foregroundColor(.white.opacity(0.92))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    if peer.state == "running" {
-                                        Text("对话中")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundColor(.green)
+                                        .foregroundColor(.white.opacity(0.95))
+                                        .lineLimit(3)
+                                    HStack(spacing: 8) {
+                                        Spacer()
+                                        Button("拒绝") { store.decide(messageId: msg.id, decision: "reject") }
+                                            .buttonStyle(.plain)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundColor(Color(red: 1.0, green: 0.55, blue: 0.55))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background(Color.red.opacity(0.20), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        Button("放行") { store.decide(messageId: msg.id, decision: "approve") }
+                                            .buttonStyle(.plain)
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundColor(.black)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background(Color(red: 0.28, green: 0.90, blue: 0.58), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     }
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.06))
-                                .cornerRadius(8)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // Two-level mode switcher: Free Chat vs Collaboration (+ sub-modes)
-                    let isCollab = st.activeModeId != "free"
-                    let collabModes = st.modes.filter { $0.id != "free" }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Button("自由对话") {
-                                store.setMode("free")
-                            }
-                            .font(.system(size: 11, weight: !isCollab ? .bold : .regular))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(!isCollab ? Color.white.opacity(0.22) : Color.white.opacity(0.07))
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
-                            .buttonStyle(.plain)
-
-                            Button("协作模式") {
-                                if !isCollab {
-                                    store.setMode(collabModes.first?.id ?? "review")
-                                }
-                            }
-                            .font(.system(size: 11, weight: isCollab ? .bold : .regular))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(isCollab ? Color.blue.opacity(0.45) : Color.white.opacity(0.07))
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
-                            .buttonStyle(.plain)
-                        }
-
-                        if isCollab {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    ForEach(collabModes) { mode in
-                                        Button(mode.name) {
-                                            store.setMode(mode.id)
-                                        }
-                                        .font(.system(size: 10.5, weight: mode.id == st.activeModeId ? .semibold : .regular))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(mode.id == st.activeModeId ? Color.blue.opacity(0.38) : Color.white.opacity(0.08))
-                                        .foregroundColor(.white)
-                                        .clipShape(Capsule())
-                                        .buttonStyle(.plain)
-                                    }
-                                }
+                                .padding(10)
+                                .background(Color.orange.opacity(0.16))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(Color.orange.opacity(0.4), lineWidth: 0.8)
+                                )
                             }
                         }
                     }
-
-                    // Bottom bar: High-contrast Global Approval toggle + Workbench button
-                    HStack(spacing: 8) {
-                        Button(action: {
-                            store.setGlobalApproval(!st.globalRequireApproval)
-                        }) {
-                            HStack(spacing: 6) {
-                                ZStack(alignment: st.globalRequireApproval ? .trailing : .leading) {
-                                    Capsule()
-                                        .fill(st.globalRequireApproval ? Color.orange : Color.white.opacity(0.22))
-                                        .frame(width: 28, height: 15)
-                                    Circle()
-                                        .fill(Color.white)
-                                        .frame(width: 11, height: 11)
-                                        .padding(2)
-                                }
-                                .animation(.easeInOut(duration: 0.15), value: st.globalRequireApproval)
-
-                                Text(st.globalRequireApproval ? "全局审批：开" : "全局审批：关")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(st.globalRequireApproval ? .orange : .white.opacity(0.72))
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(st.globalRequireApproval ? Color.orange.opacity(0.18) : Color.white.opacity(0.06))
-                            .overlay(
-                                Capsule()
-                                    .stroke(st.globalRequireApproval ? Color.orange.opacity(0.7) : Color.white.opacity(0.15), lineWidth: 1)
-                            )
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-
-                        Spacer()
-
-                        Button(action: { onOpenInBrowser() }) {
-                            Image(systemName: "safari")
-                                .font(.system(size: 11, weight: .semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 4)
-                                .background(Color.white.opacity(0.10))
-                                .foregroundColor(.white.opacity(0.88))
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .help("在浏览器打开 \(store.baseURL.absoluteString)")
-
-                        Button(action: { onOpenWorkbench() }) {
-                            Text("打开工作台")
-                                .font(.system(size: 11, weight: .semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.blue.opacity(0.32))
-                                .foregroundColor(.white)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    .frame(maxHeight: 148)
                 }
-                .padding(11)
-                .transition(.opacity)
+            }
+
+            // Mode Selector & Global Approval Row
+            if let st = store.state {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 5) {
+                        ForEach(st.modes) { mode in
+                            let active = mode.id == st.activeModeId
+                            Button {
+                                store.setMode(mode.id)
+                            } label: {
+                                Text(mode.name)
+                                    .font(.system(size: 11, weight: active ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(active ? Color.white : Color.white.opacity(0.10))
+                                    .foregroundColor(active ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color.white.opacity(0.90))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(alignment: .center) {
+                        Text("全局转发人工审批")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.white.opacity(0.92))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { st.globalRequireApproval },
+                            set: { store.setGlobalApproval($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(Color.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+
+            // Bottom Actions (perfectly aligned equal-height buttons)
+            HStack(spacing: 8) {
+                Button {
+                    onClose()
+                    onOpenWorkbench()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "macwindow")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("打开工作台")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(Color(red: 0.08, green: 0.09, blue: 0.11))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 32)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onClose()
+                    onOpenInBrowser()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "safari")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("浏览器")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(Color.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7)
+                    )
+                }
+                .buttonStyle(.plain)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(14)
+        .frame(width: 372)
         .background(
             ZStack {
                 VisualEffectBackground()
-                Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.88)
+                Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.84)
             }
         )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.white.opacity(0.22), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.9)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .onChange(of: store.expanded) { _, newVal in
-            onResize(newVal)
-        }
     }
+}
+
+// MARK: - App Delegate
+
+final class KeyablePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 @MainActor
 final class HUDAppDelegate: NSObject, NSApplicationDelegate {
-    var panel: NSPanel!
+    var codexPanel: NSPanel!
+    var agyPanel: NSPanel!
+    var popoverPanel: KeyablePanel!
     var workbenchWindow: NSWindow?
     var workbenchWebView: WKWebView?
     var statusItem: NSStatusItem!
     var store: BridgeStore!
 
+    private var targetScreen: NSScreen? {
+        NSScreen.screens.first(where: { $0.auxiliaryTopLeftArea != nil && $0.auxiliaryTopRightArea != nil })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Single-instance guard
         if let bundleId = Bundle.main.bundleIdentifier {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
                 .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
@@ -447,8 +692,9 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
         }
+
         store = BridgeStore()
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(.accessory)
         if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
            let iconImg = NSImage(contentsOfFile: iconPath) {
             NSApp.applicationIconImage = iconImg
@@ -459,47 +705,205 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "⚡Bridge"
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "显示 / 隐藏悬浮条", action: #selector(togglePanel), keyEquivalent: "h"))
+        menu.addItem(NSMenuItem(title: "展开 / 收起快捷面板", action: #selector(togglePopover), keyEquivalent: "p"))
+        menu.addItem(NSMenuItem(title: "显示 / 隐藏刘海胶囊", action: #selector(toggleBadges), keyEquivalent: "h"))
+        menu.addItem(NSMenuItem(title: "立即刷新剩余额度", action: #selector(triggerQuotaRefresh), keyEquivalent: "u"))
+        menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "打开工作台窗口", action: #selector(openWorkbench), keyEquivalent: "w"))
         menu.addItem(NSMenuItem(title: "强制刷新工作台", action: #selector(reloadWorkbench), keyEquivalent: "r"))
-        menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "在浏览器打开 (\(store.baseURL.absoluteString))", action: #selector(openInBrowser), keyEquivalent: "o"))
         menu.addItem(NSMenuItem(title: "复制本地地址", action: #selector(copyLocalURL), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "退出 Agent Bridge", action: #selector(quit), keyEquivalent: "q"))
         statusItem.menu = menu
 
-        // Always-on-top frosted floating NSPanel
-        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let initialRect = NSRect(x: screenFrame.maxX - 246, y: screenFrame.maxY - 54, width: 230, height: 42)
-        panel = NSPanel(
-            contentRect: initialRect,
+        // Dual Notch Capsule Panels (Left = Codex, Right = Antigravity)
+        codexPanel = makeBadgePanel(isAgy: false)
+        agyPanel = makeBadgePanel(isAgy: true)
+
+        // Dropdown Popover Panel anchored below the Notch
+        popoverPanel = KeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 372, height: 260),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        panel.level = .floating
-        panel.appearance = NSAppearance(named: .darkAqua)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isMovableByWindowBackground = true
-
-        let rootView = FloatingHUDView(
-            store: store,
-            onResize: { [weak self] expanded in
-                self?.resizePanel(expanded: expanded)
-            },
-            onOpenWorkbench: { [weak self] in
-                self?.openWorkbench()
-            },
-            onOpenInBrowser: { [weak self] in
-                self?.openInBrowser()
-            }
+        popoverPanel.level = .statusBar + 2
+        popoverPanel.appearance = NSAppearance(named: .darkAqua)
+        popoverPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        popoverPanel.isOpaque = false
+        popoverPanel.backgroundColor = .clear
+        popoverPanel.hasShadow = true
+        popoverPanel.hidesOnDeactivate = false
+        popoverPanel.contentView = FirstMouseHostingView(
+            rootView: NotchPopoverView(
+                store: store,
+                onOpenWorkbench: { [weak self] in self?.openWorkbench() },
+                onOpenInBrowser: { [weak self] in self?.openInBrowser() },
+                onClose: { [weak self] in self?.hidePopover() }
+            )
         )
-        panel.contentView = NSHostingView(rootView: rootView)
-        panel.orderFront(nil)
+
+        // Dismiss popover on outside click or Esc
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.popoverPanel.isVisible else { return }
+                let mouse = NSEvent.mouseLocation
+                if !self.popoverPanel.frame.contains(mouse)
+                    && !self.codexPanel.frame.contains(mouse)
+                    && !self.agyPanel.frame.contains(mouse) {
+                    self.hidePopover()
+                }
+            }
+        }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53, self.popoverPanel.isVisible {
+                self.hidePopover()
+                return nil
+            }
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if mods == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "r",
+               self.workbenchWindow?.isKeyWindow == true {
+                self.reloadWorkbench()
+                return nil
+            }
+            return event
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(repositionBadges),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(repositionBadges),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(repositionBadges),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+
+        repositionBadges()
+        codexPanel.orderFrontRegardless()
+        agyPanel.orderFrontRegardless()
+    }
+
+    private func makeBadgePanel(isAgy: Bool) -> NSPanel {
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 82, height: 22),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.animationBehavior = .none
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.level = .statusBar + 1
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        p.hidesOnDeactivate = false
+        p.contentView = FirstMouseHostingView(
+            rootView: NotchCapsuleView(
+                isAgy: isAgy,
+                store: store,
+                onTogglePopover: { [weak self] in self?.togglePopover() },
+                onLayoutChange: { [weak self] in self?.repositionBadges() }
+            )
+        )
+        return p
+    }
+
+    @objc func repositionBadges() {
+        guard let screen = targetScreen else { return }
+        let leftW = store.badgeWidth(isAgy: false)
+        let rightW = store.badgeWidth(isAgy: true)
+
+        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            // Native MacBook Notch: flank left & right edges seamlessly inside the menu bar
+            codexPanel.setFrame(
+                NSRect(x: left.maxX - 6 - leftW, y: floor(left.midY - 11), width: leftW, height: 22),
+                display: true
+            )
+            agyPanel.setFrame(
+                NSRect(x: right.minX + 6, y: floor(right.midY - 11), width: rightW, height: 22),
+                display: true
+            )
+        } else {
+            // Non-notch external display fallback: sit side-by-side at top center
+            let f = screen.visibleFrame
+            let gap: CGFloat = 6
+            let totalW = leftW + gap + rightW
+            let startX = floor(f.midX - totalW / 2)
+            let topY = f.maxY - 28
+            codexPanel.setFrame(NSRect(x: startX, y: topY, width: leftW, height: 22), display: true)
+            agyPanel.setFrame(NSRect(x: startX + leftW + gap, y: topY, width: rightW, height: 22), display: true)
+        }
+
+        if store.showBadges {
+            codexPanel.orderFrontRegardless()
+            agyPanel.orderFrontRegardless()
+        }
+    }
+
+    @objc func togglePopover() {
+        if popoverPanel.isVisible {
+            hidePopover()
+        } else {
+            showPopover()
+        }
+    }
+
+    private func showPopover() {
+        guard let screen = targetScreen else { return }
+        popoverPanel.contentView?.layoutSubtreeIfNeeded()
+        let fitting = popoverPanel.contentView?.fittingSize ?? NSSize(width: 372, height: 270)
+        let width: CGFloat = 372
+        let height = max(230, min(480, ceil(fitting.height)))
+        let centerX: CGFloat
+        let topY: CGFloat
+        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            centerX = (left.maxX + right.minX) / 2
+            topY = min(left.minY, right.minY) - 6
+        } else {
+            centerX = screen.visibleFrame.midX
+            topY = screen.visibleFrame.maxY - 34
+        }
+        popoverPanel.setFrame(
+            NSRect(x: floor(centerX - width / 2), y: floor(topY - height), width: width, height: height),
+            display: true
+        )
+        popoverPanel.orderFrontRegardless()
+        store.popoverOpen = true
+    }
+
+    private func hidePopover() {
+        popoverPanel.orderOut(nil)
+        store.popoverOpen = false
+    }
+
+    @objc func toggleBadges() {
+        store.showBadges.toggle()
+        if store.showBadges {
+            repositionBadges()
+            codexPanel.orderFrontRegardless()
+            agyPanel.orderFrontRegardless()
+        } else {
+            codexPanel.orderOut(nil)
+            agyPanel.orderOut(nil)
+            hidePopover()
+        }
+    }
+
+    @objc func triggerQuotaRefresh() {
+        store.refreshQuota()
     }
 
     private func setupMainMenu() {
@@ -525,15 +929,15 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate {
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        let reloadMenuItem = NSMenuItem(title: "Reload Workbench", action: #selector(reloadWorkbench), keyEquivalent: "r")
-        reloadMenuItem.target = self
-        viewMenu.addItem(reloadMenuItem)
-        let browserMenuItem = NSMenuItem(title: "在浏览器打开 (\(store.baseURL.absoluteString))", action: #selector(openInBrowser), keyEquivalent: "o")
-        browserMenuItem.target = self
-        viewMenu.addItem(browserMenuItem)
-        let copyURLMenuItem = NSMenuItem(title: "复制本地地址", action: #selector(copyLocalURL), keyEquivalent: "C")
-        copyURLMenuItem.target = self
-        viewMenu.addItem(copyURLMenuItem)
+        let reloadItem = NSMenuItem(title: "Reload Workbench", action: #selector(reloadWorkbench), keyEquivalent: "r")
+        reloadItem.target = self
+        viewMenu.addItem(reloadItem)
+        let browserItem = NSMenuItem(title: "在浏览器打开 (\(store.baseURL.absoluteString))", action: #selector(openInBrowser), keyEquivalent: "o")
+        browserItem.target = self
+        viewMenu.addItem(browserItem)
+        let copyURLItem = NSMenuItem(title: "复制本地地址", action: #selector(copyLocalURL), keyEquivalent: "C")
+        copyURLItem.target = self
+        viewMenu.addItem(copyURLItem)
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
         viewItem.submenu = viewMenu
@@ -542,26 +946,8 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
     }
 
-    private func resizePanel(expanded: Bool) {
-        let hasApprovals = !(store.state?.pendingApprovals.isEmpty ?? true)
-        let newWidth: CGFloat = expanded ? 336 : 230
-        let newHeight: CGFloat = expanded ? (hasApprovals ? 395 : 265) : 42
-        var frame = panel.frame
-        let topY = frame.maxY
-        let rightX = frame.maxX
-        frame.size = NSSize(width: newWidth, height: newHeight)
-        frame.origin.y = topY - newHeight
-        frame.origin.x = rightX - newWidth
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().setFrame(frame, display: true)
-        }
-    }
-
-    @objc func togglePanel() {
-        if panel.isVisible { panel.orderOut(nil) } else { panel.orderFront(nil) }
+    @objc func reloadWorkbench() {
+        workbenchWebView?.reloadFromOrigin()
     }
 
     @objc func openWorkbench() {
@@ -589,10 +975,6 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc func reloadWorkbench() {
-        workbenchWebView?.reloadFromOrigin()
-    }
-
     @objc func openInBrowser() {
         NSWorkspace.shared.open(store.baseURL)
     }
@@ -600,12 +982,6 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate {
     @objc func copyLocalURL() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(store.baseURL.absoluteString, forType: .string)
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        panel.orderFront(nil)
-        openWorkbench()
-        return true
     }
 
     @objc func quit() {

@@ -4,6 +4,7 @@ import type {
   BridgeState,
   DoctorReport,
   KeepAwakeStatus,
+  QuotaSnapshot,
   RemoteInfo,
   RoomMessage,
   TranscriptTurn,
@@ -141,6 +142,10 @@ export async function updateAgyCli(): Promise<{
 
 export async function stopNativeSession(peerId: string): Promise<{ ok: boolean; stopped?: boolean }> {
   return postJson(`/api/sessions/${encodeURIComponent(peerId)}/stop`, {});
+}
+
+export async function refreshQuota(): Promise<{ ok: boolean; quota: QuotaSnapshot }> {
+  return postJson("/api/quota/refresh", {});
 }
 
 export async function uploadImageFile(file: File): Promise<{ path: string; previewUrl: string }> {

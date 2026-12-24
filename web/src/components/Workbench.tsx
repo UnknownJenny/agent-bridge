@@ -75,6 +75,10 @@ export function Workbench() {
   const [renameTarget, setRenameTarget] = useState<{ itemKey: string; title: string } | null>(null);
   const [hiddenModalOpen, setHiddenModalOpen] = useState(false);
   const [composerQuotes, setComposerQuotes] = useState<QuoteItem[]>([]);
+  const [composerExternalDraft, setComposerExternalDraft] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
   const [sideOpen, setSideOpen] = useState(false);
   const [activeSideThreadId, setActiveSideThreadId] = useState<string | null>(null);
   const [sideDraftQuote, setSideDraftQuote] = useState<QuoteItem | null>(null);
@@ -625,7 +629,9 @@ export function Workbench() {
           rooms={rooms}
           peers={peers}
           workspacePrefs={workspacePrefs}
+          quota={state?.quota}
           theme={theme}
+          onRefresh={refreshNow}
           onSelectRoom={selectRoom}
           onSelectPeer={selectPeer}
           onNewModal={(opts) => setNewModal({ open: true, ...opts })}
@@ -650,6 +656,7 @@ export function Workbench() {
             rooms={rooms}
             peers={peers}
             workspacePrefs={workspacePrefs}
+            quota={state?.quota}
             connected={connected}
             selectedRoomId={selectedRoomId}
             selectedPeerId={selectedPeerId}
@@ -860,6 +867,20 @@ export function Workbench() {
           onZoomImage={setZoomSrc}
           onQuote={handleAddQuote}
           onSideAsk={handleOpenSideAsk}
+          onReuseText={(t) => setComposerExternalDraft({ id: Date.now(), text: t })}
+          onAskOtherAgent={(targetAgent, quote) => {
+            handleAddQuote(quote);
+            setComposerExternalDraft({
+              id: Date.now(),
+              text: targetAgent === "codex" ? "@Codex " : "@Gemini ",
+            });
+          }}
+          onRetryFailed={async () => {
+            if (!activeRoom) return;
+            await postJson(`/api/rooms/${encodeURIComponent(activeRoom.id)}/continue`, {});
+            refreshNow();
+          }}
+          onToast={showToast}
           hasMoreHistory={hasMoreHistory}
           remainingHistoryCount={remainingHistoryCount}
           loadingMoreHistory={loadingMoreHistory}
@@ -911,6 +932,7 @@ export function Workbench() {
                 refreshNow();
               }
             }}
+            externalDraft={composerExternalDraft}
           />
         )}
       </main>

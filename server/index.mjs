@@ -19,6 +19,7 @@ import {
   probeAgyRuntime,
   runAgyCliUpdate,
 } from "./agy-runtime.mjs";
+import { getQuotaSnapshot, refreshAllQuotas } from "./quota.mjs";
 import { SideThreadManager } from "./side-thread.mjs";
 import { TunnelManager } from "./tunnel.mjs";
 import { getModelCatalog } from "./model-catalog.mjs";
@@ -499,6 +500,10 @@ function buildStateSnapshot() {
     rooms,
     sideThreads,
     modelCatalog: getModelCatalog(),
+    quota: getQuotaSnapshot({
+      allowBackgroundAgyRefresh: sseClients.size > 0,
+      onAgyUpdated: () => emitUpdate("quota_updated"),
+    }),
     acpCapabilities: roomManager.capabilities(),
     pendingApprovals,
     recentMessages,
@@ -1128,7 +1133,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/state") {
+      // Allow HUD/clients polling /api/state to trigger stale (>10m) Agy quota refresh on demand
+      getQuotaSnapshot({
+        allowBackgroundAgyRefresh: true,
+        onAgyUpdated: () => emitUpdate("quota_updated"),
+      });
       sendJson(res, 200, buildStateSnapshot());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/quota/refresh") {
+      const quota = await refreshAllQuotas();
+      emitUpdate("quota_updated");
+      sendJson(res, 200, { ok: true, quota });
       return;
     }
 
