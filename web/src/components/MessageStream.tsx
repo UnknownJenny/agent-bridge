@@ -43,6 +43,49 @@ interface SelectionPopover {
   quote: QuoteItem;
 }
 
+interface SavedScroll {
+  scrollTop: number;
+  atBottom: boolean;
+}
+
+const SCROLL_STORAGE_KEY = "agent-bridge:scrollPositions";
+const scrollCache = new Map<string, SavedScroll>();
+let scrollCacheHydrated = false;
+
+function hydrateScrollCache() {
+  if (scrollCacheHydrated || typeof window === "undefined") return;
+  scrollCacheHydrated = true;
+  try {
+    const raw = sessionStorage.getItem(SCROLL_STORAGE_KEY);
+    if (!raw) return;
+    const obj = JSON.parse(raw) as Record<string, SavedScroll>;
+    for (const [k, v] of Object.entries(obj || {})) {
+      if (v && Number.isFinite(v.scrollTop)) {
+        scrollCache.set(k, { scrollTop: v.scrollTop, atBottom: Boolean(v.atBottom) });
+      }
+    }
+  } catch {}
+}
+
+function readSavedScroll(key: string): SavedScroll | undefined {
+  hydrateScrollCache();
+  return scrollCache.get(key);
+}
+
+function writeSavedScroll(key: string, pos: SavedScroll) {
+  hydrateScrollCache();
+  scrollCache.set(key, pos);
+  if (scrollCache.size > 120) {
+    const first = scrollCache.keys().next().value;
+    if (first) scrollCache.delete(first);
+  }
+  try {
+    const obj: Record<string, SavedScroll> = {};
+    for (const [k, v] of scrollCache.entries()) obj[k] = v;
+    sessionStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(obj));
+  } catch {}
+}
+
 export function MessageStream({
   room,
   peer,
@@ -72,6 +115,8 @@ export function MessageStream({
   const [logScope, setLogScope] = useState<"current" | "all">("current");
   const [selPop, setSelPop] = useState<SelectionPopover | null>(null);
   const prevLenRef = useRef(0);
+  const restoredKeyRef = useRef("");
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const inspectSelection = useCallback(() => {
     if (centerView !== "chat") {
@@ -147,26 +192,74 @@ export function MessageStream({
     else onSideAsk(q);
   };
 
-  // Auto-scroll smoothly only when new messages arrive and user is near bottom
+  const chatKey = room ? `room:${room.id}` : peer ? `peer:${peer.id}` : "";
   const msgCount = room ? room.messages.length : turns.length;
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < window.innerHeight * 0.45 + 180;
-    if (msgCount !== prevLenRef.current && (nearBottom || prevLenRef.current === 0)) {
-      bottomAnchorRef.current?.scrollIntoView({ block: "end" });
-    }
-    prevLenRef.current = msgCount;
-  }, [msgCount, room?.id, peer?.id]);
 
-  // Reset scroll tracker on room/peer switch; jump to top in overview/bridge views
-  useEffect(() => {
+  // Reset restore marker when switching conversation or view
+  useLayoutEffect(() => {
+    restoredKeyRef.current = "";
     prevLenRef.current = 0;
     const el = scrollRef.current;
     if (el && (centerView === "overview" || centerView === "bridge")) {
       el.scrollTop = 0;
     }
-  }, [room?.id, peer?.id, centerView]);
+  }, [chatKey, centerView]);
+
+  // Restore last scroll position per conversation once messages are rendered;
+  // only auto-scroll on genuinely new incoming messages when user is already at the bottom.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || centerView !== "chat" || !chatKey || msgCount === 0) return;
+
+    if (restoredKeyRef.current !== chatKey) {
+      const saved = readSavedScroll(chatKey);
+      if (saved && !saved.atBottom) {
+        const targetTop = Math.min(saved.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
+        el.scrollTop = targetTop;
+        requestAnimationFrame(() => {
+          const cur = scrollRef.current;
+          if (cur && restoredKeyRef.current === chatKey) {
+            cur.scrollTop = Math.min(saved.scrollTop, Math.max(0, cur.scrollHeight - cur.clientHeight));
+          }
+        });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      restoredKeyRef.current = chatKey;
+      prevLenRef.current = msgCount;
+      return;
+    }
+
+    if (msgCount > prevLenRef.current) {
+      const distToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distToBottom < 140) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+    prevLenRef.current = msgCount;
+  }, [chatKey, centerView, msgCount]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current);
+    };
+  }, []);
+
+  const handleContainerScroll = () => {
+    if (selPop) setSelPop(null);
+    const el = scrollRef.current;
+    if (!el || centerView !== "chat" || !chatKey || restoredKeyRef.current !== chatKey) return;
+    const snap: SavedScroll = {
+      scrollTop: el.scrollTop,
+      atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 120,
+    };
+    // Update in-memory map immediately so instant conversation switches always remember exact position
+    scrollCache.set(chatKey, snap);
+    if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current);
+    scrollSaveTimerRef.current = setTimeout(() => {
+      writeSavedScroll(chatKey, snap);
+    }, 120);
+  };
 
   const toggleTurn = (id: string) => {
     const anchorEl = document.getElementById(`turn-${id}`);
@@ -297,7 +390,7 @@ export function MessageStream({
         ref={scrollRef}
         onMouseUp={inspectSelection}
         onKeyUp={inspectSelection}
-        onScroll={() => selPop && setSelPop(null)}
+        onScroll={handleContainerScroll}
         className="flex-1 overflow-y-auto px-5 pt-6 pb-8 md:px-14 lg:px-24"
       >
         <div className="mx-auto flex w-full max-w-[740px] flex-col gap-7">

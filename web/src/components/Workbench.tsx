@@ -198,10 +198,28 @@ export function Workbench() {
     setConnected(true);
     if (!initSelectionDone.current) {
       initSelectionDone.current = true;
-      if ((next.rooms || []).length > 0) {
-        setSelectedRoomId(next.rooms[0].id);
-      } else if ((next.peers || []).length > 0) {
-        setSelectedPeerId(next.peers[0].id);
+      let restored = false;
+      try {
+        const raw = localStorage.getItem("agent-bridge:lastSelection");
+        if (raw) {
+          const parsed = JSON.parse(raw) as { type?: string; id?: string };
+          if (parsed?.type === "room" && parsed.id && (next.rooms || []).some((r) => r.id === parsed.id)) {
+            setSelectedRoomId(parsed.id);
+            setSelectedPeerId(null);
+            restored = true;
+          } else if (parsed?.type === "peer" && parsed.id && (next.peers || []).some((p) => p.id === parsed.id)) {
+            setSelectedRoomId(null);
+            setSelectedPeerId(parsed.id);
+            restored = true;
+          }
+        }
+      } catch {}
+      if (!restored) {
+        if ((next.rooms || []).length > 0) {
+          setSelectedRoomId(next.rooms[0].id);
+        } else if ((next.peers || []).length > 0) {
+          setSelectedPeerId(next.peers[0].id);
+        }
       }
     }
   }, []);
@@ -330,6 +348,9 @@ export function Workbench() {
     setComposerQuotes([]);
     setSideDraftQuote(null);
     setActiveSideThreadId(null);
+    try {
+      localStorage.setItem("agent-bridge:lastSelection", JSON.stringify({ type: "room", id }));
+    } catch {}
   };
 
   const selectPeer = (id: string, peerObj?: BridgePeer) => {
@@ -344,6 +365,9 @@ export function Workbench() {
     setComposerQuotes([]);
     setSideDraftQuote(null);
     setActiveSideThreadId(null);
+    try {
+      localStorage.setItem("agent-bridge:lastSelection", JSON.stringify({ type: "peer", id }));
+    } catch {}
   };
 
   const hasMoreHistory = activeRoom
