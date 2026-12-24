@@ -268,7 +268,7 @@ export async function probeAgyRuntime({
             method: "initialize",
             params: {
               protocolVersion: 1,
-              clientInfo: { name: "agent-bridge-probe", version: "0.4.0" },
+              clientInfo: { name: "agent-bridge-probe", version: "0.4.1" },
               clientCapabilities: {},
             },
           }) + "\n",

@@ -369,7 +369,7 @@ export class AgyAcpPeer {
 
     this.initResult = await this.request("initialize", {
       protocolVersion: 1,
-      clientInfo: { name: "agent-bridge", version: "0.4.0" },
+      clientInfo: { name: "agent-bridge", version: "0.4.1" },
       clientCapabilities: {},
     }, 60000);
     try {

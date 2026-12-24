@@ -397,7 +397,7 @@ function runCodexAppServerSession({
       id: 1,
       method: "initialize",
       params: {
-        clientInfo: { name: "agent_bridge", title: "Agent Bridge", version: "0.4.0" },
+        clientInfo: { name: "agent_bridge", title: "Agent Bridge", version: "0.4.1" },
         capabilities: { experimentalApi: true },
       },
     });
