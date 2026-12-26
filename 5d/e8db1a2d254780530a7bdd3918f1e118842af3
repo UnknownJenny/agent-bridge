@@ -1,0 +1,31 @@
+web/src/lib/useVoiceInput.ts
+  s_79390fc0be8289::t_3f55103e6a03b7 1-261
+web/src/components/Composer.tsx
+  s_79390fc0be8289::t_4db5de56a912f9 9-10,28,149-150,375-391,393,778-800,997-1014
+hud/macos/AgentBridgeHUD.swift
+  s_79390fc0be8289::t_9cd04c964e685d 2,5,1129-1281,1299,1709-1710,1752-1755
+hud/macos/build.sh
+  s_79390fc0be8289::t_991b4128075f47 97-100,112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "5de8db1a2d254780530a7bdd3918f1e118842af3",
+  "prompts": {},
+  "sessions": {
+    "s_79390fc0be8289": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "93f2bd1f-437e-4901-b53e-89f1460c7817",
+        "model": "gemini-4-neon-medium"
+      },
+      "human_author": "UnknownJenny <73896205+UnknownJenny@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_3f55103e6a03b7": 53,
+    "t_4db5de56a912f9": 53,
+    "t_991b4128075f47": 53,
+    "t_9cd04c964e685d": 53
+  }
+}
