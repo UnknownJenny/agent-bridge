@@ -1,6 +1,8 @@
 import AppKit
+import AVFoundation
 import Carbon
 import QuartzCore
+import Speech
 import SwiftUI
 import WebKit
 
@@ -1124,6 +1126,159 @@ struct NotchPopoverView: View {
     }
 }
 
+// MARK: - Native macOS Speech-to-Text Bridge (for WKWebView)
+
+@MainActor
+final class NativeSpeechController: NSObject, WKScriptMessageHandler {
+    weak var webView: WKWebView?
+    private let audioEngine = AVAudioEngine()
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var speechRecognizer: SFSpeechRecognizer?
+    private var isListening = false
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "nativeSpeech",
+              let body = message.body as? [String: Any],
+              let action = body["action"] as? String else { return }
+        if action == "start" {
+            let lang = (body["lang"] as? String) ?? "zh-CN"
+            startListening(lang: lang)
+        } else if action == "stop" {
+            stopListening(emitDone: true)
+        }
+    }
+
+    private func emit(listening: Bool, text: String? = nil, isFinal: Bool = false, error: String? = nil) {
+        var payload: [String: Any] = [
+            "listening": listening,
+            "isFinal": isFinal,
+        ]
+        if let text { payload["text"] = text }
+        if let error { payload["error"] = error }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.dispatchEvent(new CustomEvent('agent-bridge:speech', { detail: \(json) }));"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func startListening(lang: String) {
+        if isListening {
+            stopListening(emitDone: true)
+            return
+        }
+        SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
+            Task { @MainActor in
+                guard let self else { return }
+                switch authStatus {
+                case .authorized:
+                    self.requestMicAndBegin(lang: lang)
+                case .denied:
+                    self.emit(listening: false, error: "请在「系统设置 → 隐私与安全性 → 语音识别」中允许 Agent Bridge")
+                case .restricted:
+                    self.emit(listening: false, error: "当前系统限制了语音识别功能")
+                case .notDetermined:
+                    self.emit(listening: false, error: "未获得语音识别授权，请重试")
+                @unknown default:
+                    self.emit(listening: false, error: "语音识别不可用")
+                }
+            }
+        }
+    }
+
+    private func requestMicAndBegin(lang: String) {
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            Task { @MainActor in
+                guard let self else { return }
+                guard granted else {
+                    self.emit(listening: false, error: "请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Agent Bridge")
+                    return
+                }
+                self.beginSession(lang: lang)
+            }
+        }
+    }
+
+    private func beginSession(lang: String) {
+        stopListening(emitDone: false)
+        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: lang)) ?? SFSpeechRecognizer()
+        guard let recognizer, recognizer.isAvailable else {
+            emit(listening: false, error: "macOS 语音识别服务暂不可用")
+            return
+        }
+        self.speechRecognizer = recognizer
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = false
+        }
+        self.recognitionRequest = request
+
+        let inputNode = audioEngine.inputNode
+        let recordingFormat = inputNode.outputFormat(forBus: 0)
+        guard recordingFormat.sampleRate > 0 && recordingFormat.channelCount > 0 else {
+            emit(listening: false, error: "未检测到可用的麦克风输入设备")
+            return
+        }
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak request] buffer, _ in
+            request?.append(buffer)
+        }
+
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            emit(listening: false, error: "无法启动麦克风：\(error.localizedDescription)")
+            return
+        }
+
+        isListening = true
+        emit(listening: true, text: "", isFinal: false)
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            Task { @MainActor in
+                guard let self else { return }
+                if let result {
+                    let transcript = result.bestTranscription.formattedString
+                    self.emit(listening: !result.isFinal && self.isListening, text: transcript, isFinal: result.isFinal)
+                    if result.isFinal {
+                        self.stopListening(emitDone: false)
+                    }
+                }
+                if let error {
+                    // Ignore benign cancellation errors when user clicks stop
+                    if self.isListening {
+                        let nsErr = error as NSError
+                        if nsErr.code != 216 && nsErr.code != 301 {
+                            self.emit(listening: false, error: "语音识别中断：\(error.localizedDescription)")
+                        }
+                        self.stopListening(emitDone: true)
+                    }
+                }
+            }
+        }
+    }
+
+    func stopListening(emitDone: Bool) {
+        let wasListening = isListening
+        isListening = false
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        if emitDone && wasListening {
+            emit(listening: false, isFinal: true)
+        }
+    }
+}
+
 // MARK: - App Delegate
 
 final class KeyablePanel: NSPanel {
@@ -1141,6 +1296,7 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     var popoverPanel: KeyablePanel!
     var workbenchWindow: NSWindow?
     var workbenchWebView: WKWebView?
+    let speechController = NativeSpeechController()
     var statusItem: NSStatusItem!
     var store: BridgeStore!
     private var hotKeyRef: EventHotKeyRef?
@@ -1550,6 +1706,8 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
         editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
         editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(NSMenuItem(title: "开始听写…", action: Selector(("startDictation:")), keyEquivalent: ""))
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
@@ -1591,7 +1749,10 @@ final class HUDAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         win.title = "Agent Bridge Workbench · \(store.baseURL.absoluteString)"
         win.center()
         win.isReleasedWhenClosed = false
-        let webView = WKWebView(frame: win.contentView?.bounds ?? .zero)
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(speechController, name: "nativeSpeech")
+        let webView = WKWebView(frame: win.contentView?.bounds ?? .zero, configuration: config)
+        speechController.webView = webView
         webView.uiDelegate = self
         webView.autoresizingMask = [.width, .height]
         webView.load(URLRequest(url: store.baseURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))

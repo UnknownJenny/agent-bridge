@@ -94,6 +94,10 @@ cat > "$APP/Contents/Info.plist" << EOF
   <string>Agent Bridge</string>
   <key>CFBundleVersion</key>
   <string>0.4.1</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Agent Bridge 需要使用麦克风进行原生语音输入</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Agent Bridge 使用 macOS 原生语音识别将语音实时转为文字</string>
 ${ICON_PLIST}
 </dict>
 </plist>
@@ -105,6 +109,6 @@ if [ -f "$AVATAR_DIR/codex.png" ]; then cp "$AVATAR_DIR/codex.png" "$RES/codex.p
 if [ -f "$AVATAR_DIR/antigravity.png" ]; then cp "$AVATAR_DIR/antigravity.png" "$RES/antigravity.png"; fi
 
 echo "Compiling native macOS Notch dual-capsule HUD..."
-swiftc -O -framework AppKit -framework Carbon -framework SwiftUI -framework WebKit "$DIR/AgentBridgeHUD.swift" -o "$BIN"
+swiftc -O -framework AppKit -framework AVFoundation -framework Carbon -framework Speech -framework SwiftUI -framework WebKit "$DIR/AgentBridgeHUD.swift" -o "$BIN"
 touch "$APP"
 echo "Built: $APP"

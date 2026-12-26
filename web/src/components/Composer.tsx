@@ -6,6 +6,8 @@ import {
   AtSign,
   ChevronDown,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
   Paperclip,
   Quote,
@@ -23,6 +25,7 @@ import type {
   RoomTarget,
 } from "@/lib/types";
 import { fmtTokens, formatModelLabel, uploadImageFile } from "@/lib/api";
+import { useVoiceInput } from "@/lib/useVoiceInput";
 import { AgentAvatar } from "./AgentAvatar";
 import { ContextRing } from "./ContextRing";
 import { ComposerModelPopover, ComposerUsagePopover } from "./ComposerPopovers";
@@ -143,6 +146,8 @@ export function Composer({
   const [sending, setSending] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
@@ -367,7 +372,25 @@ export function Composer({
     prevQuoteCountRef.current = quotes.length;
   }, [quotes.length]);
 
+  const voice = useVoiceInput({
+    getCurrentText: () => textRef.current,
+    onTextChange: (nextVal) => {
+      setText(nextVal);
+      try {
+        localStorage.setItem(draftKey, nextVal);
+      } catch {}
+    },
+  });
+
+  // Auto-dismiss voice error banner after 4.5s
+  useEffect(() => {
+    if (!voice.error) return;
+    const t = setTimeout(() => voice.clearError(), 4500);
+    return () => clearTimeout(t);
+  }, [voice.error, voice.clearError]);
+
   const handleSubmit = async () => {
+    if (voice.listening) voice.stop();
     const trimmed = text.trim();
     if ((!trimmed && images.length === 0 && quotes.length === 0) || sending) return;
     setSending(true);
@@ -752,6 +775,29 @@ export function Composer({
             </div>
           )}
 
+          {/* Live Voice Status / Error Strip */}
+          {(voice.listening || voice.error) && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-soft)] px-3 py-1.5 text-[11.5px]">
+              {voice.listening ? (
+                <span className="flex items-center gap-2 font-medium text-[var(--ink)]">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
+                  {voice.engine === "native-macos"
+                    ? "macOS 原生语音识别中…（直接说话，再点麦克风结束）"
+                    : "语音识别中…（直接说话，再点麦克风结束）"}
+                </span>
+              ) : (
+                <span className="text-[var(--danger)]">{voice.error}</span>
+              )}
+              <button
+                type="button"
+                onClick={voice.listening ? voice.stop : voice.clearError}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+              >
+                {voice.listening ? "完成" : "关闭"}
+              </button>
+            </div>
+          )}
+
           {/* Input Row */}
           <div className="relative flex items-start gap-2">
             <textarea
@@ -948,6 +994,24 @@ export function Composer({
                   {room ? "暂停" : "停止"}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={voice.toggle}
+                title={
+                  voice.listening
+                    ? "停止语音输入"
+                    : voice.engine === "native-macos"
+                      ? "语音输入（macOS 原生语音识别）"
+                      : "语音输入（浏览器语音识别）"
+                }
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition ${
+                  voice.listening
+                    ? "animate-pulse border-red-500/60 bg-red-500 text-white shadow-sm"
+                    : "border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]"
+                }`}
+              >
+                {voice.listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              </button>
               <button
                 type="button"
                 onClick={handleSubmit}
