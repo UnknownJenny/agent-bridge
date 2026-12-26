@@ -494,6 +494,7 @@ function buildStateSnapshot() {
     activeModeId: activeMode.id,
     activeMode,
     globalRequireApproval: configState.globalRequireApproval,
+    hudDisplayMode: configState.hudDisplayMode || "notch",
     workspacePrefs: configState.workspacePrefs,
     modes,
     peers,
@@ -1061,7 +1062,88 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Open a local artifacts/project folder in macOS Finder (this Mac only)
+    // Helper to safely decode `file://...#L10-L20` and URL-encoded UTF-8 paths
+    const normalizeLocalFilePath = (raw) => {
+      let cleaned = String(raw || "").trim();
+      cleaned = cleaned.replace(/^file:\/\//i, "");
+      const hashIdx = cleaned.indexOf("#");
+      if (hashIdx >= 0) cleaned = cleaned.slice(0, hashIdx);
+      const qIdx = cleaned.indexOf("?");
+      if (qIdx >= 0) cleaned = cleaned.slice(0, qIdx);
+      try {
+        cleaned = decodeURIComponent(cleaned);
+      } catch {}
+      return path.resolve(cleaned);
+    };
+
+    const isAllowedLocalPath = (resolved) => {
+      const homeRoot = path.resolve(os.homedir());
+      return (
+        resolved === homeRoot ||
+        resolved.startsWith(homeRoot + path.sep) ||
+        ALLOWED_IMAGE_ROOTS.some(
+          (root) =>
+            resolved === path.resolve(root) ||
+            resolved.startsWith(path.resolve(root) + path.sep),
+        )
+      );
+    };
+
+    // In-app preview of local Markdown / text / code files referenced in agent replies
+    if (req.method === "GET" && url.pathname === "/api/local-file") {
+      const rawPath = String(url.searchParams.get("path") || "").trim();
+      if (!rawPath) {
+        sendJson(res, 400, { error: "path is required" });
+        return;
+      }
+      const resolved = normalizeLocalFilePath(rawPath);
+      if (!isAllowedLocalPath(resolved) || !fs.existsSync(resolved)) {
+        sendJson(res, 404, { error: "文件不存在或不在允许访问的目录内" });
+        return;
+      }
+      const baseName = path.basename(resolved).toLowerCase();
+      if (/^\.env(\.|$)|id_rsa|id_ed25519|\.(pem|key|p12|keystore)$/i.test(baseName)) {
+        sendJson(res, 403, { error: "出于安全保护，禁止预览密钥或环境变量文件" });
+        return;
+      }
+      const stat = fs.statSync(resolved);
+      if (stat.isDirectory()) {
+        sendJson(res, 200, { ok: true, isDirectory: true, path: resolved, name: path.basename(resolved) });
+        return;
+      }
+      const ext = path.extname(resolved).toLowerCase();
+      const maxBytes = 512 * 1024;
+      const readBytes = Math.min(stat.size, maxBytes);
+      const fd = fs.openSync(resolved, "r");
+      const buf = Buffer.alloc(readBytes);
+      fs.readSync(fd, buf, 0, readBytes, 0);
+      fs.closeSync(fd);
+      const isBinary = buf.subarray(0, Math.min(buf.length, 4096)).includes(0);
+      if (isBinary) {
+        sendJson(res, 200, {
+          ok: true,
+          isBinary: true,
+          path: resolved,
+          name: path.basename(resolved),
+          ext,
+          size: stat.size,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        path: resolved,
+        name: path.basename(resolved),
+        ext,
+        isMarkdown: ext === ".md" || ext === ".markdown" || ext === ".mdx",
+        size: stat.size,
+        truncated: stat.size > maxBytes,
+        content: buf.toString("utf8"),
+      });
+      return;
+    }
+
+    // Open a local artifacts/project folder or file in macOS Finder/default app (this Mac only)
     if (req.method === "POST" && url.pathname === "/api/open-path") {
       if (!isLoopbackReq(req)) {
         sendJson(res, 403, { error: "Only available on this Mac" });
@@ -1069,23 +1151,15 @@ const server = http.createServer(async (req, res) => {
       }
       const body = await readJsonBody(req);
       const rawPath = String(body.path || "").trim();
-      const resolved = path.resolve(rawPath.replace(/^file:\/\//, ""));
-      const homeRoot = path.resolve(os.homedir());
-      const allowed =
-        resolved === homeRoot ||
-        resolved.startsWith(homeRoot + path.sep) ||
-        ALLOWED_IMAGE_ROOTS.some(
-          (root) =>
-            resolved === path.resolve(root) ||
-            resolved.startsWith(path.resolve(root) + path.sep),
-        );
-      if (!allowed || !fs.existsSync(resolved)) {
-        sendJson(res, 403, { error: "Path not found or not allowed" });
+      const resolved = normalizeLocalFilePath(rawPath);
+      if (!isAllowedLocalPath(resolved) || !fs.existsSync(resolved)) {
+        sendJson(res, 404, { error: "Path not found or not allowed" });
         return;
       }
       if (process.platform === "darwin") {
+        const args = body.reveal ? ["-R", resolved] : [resolved];
         import("node:child_process").then(({ execFile }) => {
-          execFile("open", [resolved], () => {});
+          execFile("open", args, () => {});
         });
       }
       sendJson(res, 200, { ok: true, opened: resolved });
@@ -1166,6 +1240,13 @@ const server = http.createServer(async (req, res) => {
       }
       if (typeof body.globalRequireApproval === "boolean") {
         configState.globalRequireApproval = body.globalRequireApproval;
+      }
+      if (
+        body.hudDisplayMode === "notch" ||
+        body.hudDisplayMode === "floating" ||
+        body.hudDisplayMode === "menubar"
+      ) {
+        configState.hudDisplayMode = body.hudDisplayMode;
       }
       persistConfig();
       emitUpdate("mode_changed");

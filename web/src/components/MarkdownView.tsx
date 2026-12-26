@@ -31,14 +31,20 @@ export const MarkdownView = React.memo(function MarkdownView({
         components={{
           a: ({ href, children, ...props }) => {
             const url = href || "";
-            if (url.startsWith("file://") || url.startsWith("/Users/")) {
+            if (url.startsWith("file://") || url.startsWith("/Users/") || url.startsWith("/")) {
               return (
                 <a
                   {...props}
                   href={url}
                   onClick={(e) => {
                     e.preventDefault();
-                    postJson("/api/open-path", { path: url }).catch(() => {});
+                    if (typeof window !== "undefined") {
+                      window.dispatchEvent(
+                        new CustomEvent("agent-bridge:preview-file", { detail: { path: url } }),
+                      );
+                    } else {
+                      postJson("/api/open-path", { path: url }).catch(() => {});
+                    }
                   }}
                 >
                   {children}

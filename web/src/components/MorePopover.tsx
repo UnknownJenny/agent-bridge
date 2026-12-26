@@ -9,40 +9,24 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
-  Minus,
   Pencil,
-  Plus,
-  RefreshCw,
-  Sparkles,
   Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import type {
-  AgyRuntimeInfo,
-  BridgeMode,
   BridgePeer,
   BridgeRoom,
   WorkspacePrefs,
 } from "@/lib/types";
-import { postJson, refreshAgyRuntime, updateAgyCli } from "@/lib/api";
-import { Switch } from "./ui/Switch";
+import { postJson } from "@/lib/api";
 
 interface MoreDrawerProps {
   open: boolean;
   onClose: () => void;
   room: BridgeRoom | null;
   peer: BridgePeer | null;
-  activeMode: BridgeMode;
   workspacePrefs: WorkspacePrefs;
-  agyRuntime?: AgyRuntimeInfo | null;
-  globalRequireApproval: boolean;
-  mdPreview: boolean;
-  fontSize: number;
-  onRefreshState?: () => void;
-  onToggleGlobalApproval: (v: boolean) => void;
-  onToggleMdPreview: () => void;
-  onChangeFontSize: (next: number) => void;
   onRenameItem: (itemKey: string, currentTitle: string) => void;
   onWorkspaceAction: (payload: Record<string, unknown>, toast?: string) => Promise<void>;
   onDeleteRoom: (id: string) => void;
@@ -55,16 +39,7 @@ export function MoreDrawer({
   onClose,
   room,
   peer,
-  activeMode,
   workspacePrefs,
-  agyRuntime,
-  globalRequireApproval,
-  mdPreview,
-  fontSize,
-  onRefreshState,
-  onToggleGlobalApproval,
-  onToggleMdPreview,
-  onChangeFontSize,
   onRenameItem,
   onWorkspaceAction,
   onDeleteRoom,
@@ -72,8 +47,6 @@ export function MoreDrawer({
   onToast,
 }: MoreDrawerProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [agyBusy, setAgyBusy] = useState<"probe" | "update" | null>(null);
-  const [agyNote, setAgyNote] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -110,7 +83,7 @@ export function MoreDrawer({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
-          <span className="text-[14px] font-bold text-[var(--ink)]">会话详情与偏好</span>
+          <span className="text-[14px] font-bold text-[var(--ink)]">当前会话详情</span>
           <button
             type="button"
             onClick={onClose}
@@ -121,54 +94,6 @@ export function MoreDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-4 p-4">
-          {/* Reading Preferences */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-3">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-              阅读与审批
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[13.5px] text-[var(--ink-2)]">正文字号</span>
-              <div className="flex items-center gap-1.5 rounded-full bg-[var(--bg-soft)] p-1">
-                <button
-                  type="button"
-                  onClick={() => onChangeFontSize(Math.max(12, fontSize - 1))}
-                  className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--ink)]"
-                >
-                  <Minus className="h-3 w-3" />
-                </button>
-                <span className="min-w-[34px] text-center text-[11.5px] font-semibold text-[var(--ink)]">
-                  {fontSize}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onChangeFontSize(Math.min(20, fontSize + 1))}
-                  className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--ink)]"
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-[13.5px] text-[var(--ink-2)]">Markdown 渲染</span>
-              <Switch
-                checked={mdPreview}
-                onChange={() => onToggleMdPreview()}
-                ariaLabel="切换 Markdown 渲染"
-              />
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-[13.5px] text-[var(--ink-2)]">全局转发人工审批</span>
-              <Switch
-                checked={globalRequireApproval}
-                onChange={(v) => onToggleGlobalApproval(v)}
-                accent
-                ariaLabel="切换全局转发人工审批"
-              />
-            </div>
-          </div>
-
           {/* Room Archive & Full Resume IDs */}
           {room && (
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-3">
@@ -433,134 +358,6 @@ export function MoreDrawer({
               </div>
             </div>
           )}
-
-          {/* Agy CLI Runtime & ACP Capability Awareness */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                Antigravity CLI & ACP 能力
-              </span>
-              <span className="rounded-full bg-[var(--bg-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--ink)]">
-                {agyRuntime?.version ? `v${agyRuntime.version}` : "未探测"}
-              </span>
-            </div>
-
-            {agyRuntime?.previousVersion && agyRuntime.version && agyRuntime.previousVersion !== agyRuntime.version && (
-              <div className="flex items-center gap-1.5 rounded-xl bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[#161618]">
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  已检测到升级：v{agyRuntime.previousVersion} → v{agyRuntime.version}
-                </span>
-              </div>
-            )}
-
-            {agyRuntime?.capabilities && (
-              <div className="flex flex-wrap gap-1">
-                {(agyRuntime.capabilities.sessionCapabilities || []).map((cap) => (
-                  <span
-                    key={`s-${cap}`}
-                    className="rounded-md bg-[var(--bg-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-2)]"
-                  >
-                    session.{cap}
-                  </span>
-                ))}
-                {(agyRuntime.capabilities.antigravityMeta || []).map((cap) => (
-                  <span
-                    key={`m-${cap}`}
-                    className="rounded-md bg-[var(--bg-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]"
-                  >
-                    {cap}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {agyRuntime?.addedCapabilities && agyRuntime.addedCapabilities.length > 0 && (
-              <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 text-[11px] text-[var(--ink)]">
-                ✨ 新开放 ACP 能力：{agyRuntime.addedCapabilities.join(", ")}
-              </div>
-            )}
-
-            {agyNote && (
-              <div className="text-[11px] leading-relaxed text-[var(--muted)]">{agyNote}</div>
-            )}
-
-            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-              <button
-                type="button"
-                disabled={agyBusy !== null}
-                onClick={async () => {
-                  setAgyBusy("probe");
-                  setAgyNote(null);
-                  try {
-                    const res = await refreshAgyRuntime();
-                    onRefreshState?.();
-                    setAgyNote(
-                      res.runtime?.version
-                        ? `已刷新：v${res.runtime.version}（${res.runtime.capabilities?.sessionCapabilities?.length || 0} 项会话能力）`
-                        : "探测完成",
-                    );
-                    onToast?.("已刷新 agy 能力快照");
-                  } catch (e) {
-                    setAgyNote(e instanceof Error ? e.message : "探测失败");
-                  } finally {
-                    setAgyBusy(null);
-                  }
-                }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] py-1.5 text-[11.5px] font-medium text-[var(--ink)] hover:bg-[var(--bg-soft)] disabled:opacity-45"
-              >
-                <RefreshCw className={`h-3 w-3 ${agyBusy === "probe" ? "animate-spin" : ""}`} />
-                {agyBusy === "probe" ? "探测中…" : "探测能力"}
-              </button>
-              <button
-                type="button"
-                disabled={agyBusy !== null}
-                onClick={async () => {
-                  setAgyBusy("update");
-                  setAgyNote(null);
-                  try {
-                    const res = await updateAgyCli();
-                    onRefreshState?.();
-                    if (res.upgraded) {
-                      setAgyNote(`已升级：v${res.beforeVersion} → v${res.afterVersion}`);
-                      onToast?.(`agy 已升级到 v${res.afterVersion}`);
-                    } else {
-                      setAgyNote(res.output || `当前已是最新 v${res.afterVersion || agyRuntime?.version || ""}`);
-                      onToast?.("agy 已是最新版本");
-                    }
-                  } catch (e) {
-                    const msg = e instanceof Error ? e.message : "更新失败";
-                    setAgyNote(msg);
-                    onToast?.(msg);
-                  } finally {
-                    setAgyBusy(null);
-                  }
-                }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] py-1.5 text-[11.5px] font-medium text-[var(--ink)] hover:bg-[var(--bg-soft)] disabled:opacity-45"
-              >
-                <Download className="h-3 w-3" />
-                {agyBusy === "update" ? "更新中…" : "检查更新 agy"}
-              </button>
-            </div>
-          </div>
-
-          {/* Active Mode Summary */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                当前协作模式
-              </span>
-              <span className="rounded-full bg-[var(--bg-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-2)]">
-                {activeMode.id}
-              </span>
-            </div>
-            <div className="text-[13.5px] font-semibold text-[var(--ink)]">{activeMode.name}</div>
-            {activeMode.shortDesc && (
-              <p className="text-[12px] leading-relaxed text-[var(--muted)]">
-                {activeMode.shortDesc}
-              </p>
-            )}
-          </div>
 
           {/* Archive & Delete Actions */}
           {(room || peer) && (

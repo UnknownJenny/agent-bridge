@@ -25,10 +25,12 @@ import { Sidebar } from "./Sidebar";
 import { MessageStream } from "./MessageStream";
 import { Composer } from "./Composer";
 import { MoreDrawer } from "./MorePopover";
+import { SettingsModal } from "./SettingsModal";
 import { MobileHome } from "./MobileHome";
 import { NewSessionModal, RemoteQrModal } from "./Modals";
 import { HiddenProjectsModal } from "./HiddenProjectsModal";
 import { SideThreadPanel } from "./SideThreadPanel";
+import { FilePreviewModal } from "./FilePreviewModal";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { PromptDialog } from "./ui/PromptDialog";
 import { Toast } from "./ui/Toast";
@@ -58,6 +60,7 @@ export function Workbench() {
   const [sideWidth, setSideWidth] = useState(410);
   const [draggingEdge, setDraggingEdge] = useState<"left" | "right" | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [newModal, setNewModal] = useState<{
     open: boolean;
@@ -70,7 +73,17 @@ export function Workbench() {
   const [fontSize, setFontSize] = useState(14.5);
   const [mdPreview, setMdPreview] = useState(true);
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
+  const [previewFilePath, setPreviewFilePath] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onPreview = (ev: Event) => {
+      const p = (ev as CustomEvent<{ path?: string }>).detail?.path;
+      if (p) setPreviewFilePath(p);
+    };
+    window.addEventListener("agent-bridge:preview-file", onPreview);
+    return () => window.removeEventListener("agent-bridge:preview-file", onPreview);
+  }, []);
   const [pendingDeletePeer, setPendingDeletePeer] = useState<BridgePeer | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ itemKey: string; title: string } | null>(null);
   const [hiddenModalOpen, setHiddenModalOpen] = useState(false);
@@ -169,8 +182,7 @@ export function Workbench() {
     [sidebarWidth, sideWidth],
   );
 
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
+  const setAppTheme = (next: "light" | "dark") => {
     setTheme(next);
     document.documentElement.setAttribute("data-theme", next);
     try {
@@ -630,7 +642,6 @@ export function Workbench() {
           peers={peers}
           workspacePrefs={workspacePrefs}
           quota={state?.quota}
-          theme={theme}
           onRefresh={refreshNow}
           onSelectRoom={selectRoom}
           onSelectPeer={selectPeer}
@@ -641,7 +652,7 @@ export function Workbench() {
           onWorkspaceAction={handleWorkspaceAction}
           onOpenHiddenManager={() => setHiddenModalOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
-          onToggleTheme={toggleTheme}
+          onOpenSettings={() => setSettingsOpen(true)}
           onToast={showToast}
         />
       </div>
@@ -661,7 +672,6 @@ export function Workbench() {
             selectedRoomId={selectedRoomId}
             selectedPeerId={selectedPeerId}
             filter={filter}
-            theme={theme}
             onFilterChange={setFilter}
             onSelectRoom={selectRoom}
             onSelectPeer={selectPeer}
@@ -673,7 +683,7 @@ export function Workbench() {
             onOpenHiddenManager={() => setHiddenModalOpen(true)}
             onRefresh={refreshNow}
             onOpenRemote={() => setRemoteOpen(true)}
-            onToggleTheme={toggleTheme}
+            onOpenSettings={() => setSettingsOpen(true)}
             onToast={showToast}
           />
           {/* Left Splitter Drag Handle (double-click resets to 268px) */}
@@ -1022,29 +1032,62 @@ export function Workbench() {
         />
       )}
 
-      {/* Slide-Over Details & Settings Drawer ('···') */}
+      {/* Slide-Over Current Session Details Drawer ('···') */}
       <MoreDrawer
         open={moreOpen}
         onClose={() => setMoreOpen(false)}
         room={activeRoom}
         peer={activePeer}
-        activeMode={activeMode}
         workspacePrefs={workspacePrefs}
-        agyRuntime={state?.acpCapabilities?.agyRuntime || null}
-        globalRequireApproval={Boolean(state?.globalRequireApproval)}
-        mdPreview={mdPreview}
-        fontSize={fontSize}
-        onRefreshState={refreshNow}
-        onToggleGlobalApproval={async (v) => {
-          await postJson("/api/mode", { globalRequireApproval: v });
-          refreshNow();
-        }}
-        onToggleMdPreview={toggleMdPreview}
-        onChangeFontSize={changeFontSize}
         onRenameItem={(itemKey, title) => setRenameTarget({ itemKey, title })}
         onWorkspaceAction={handleWorkspaceAction}
         onDeleteRoom={handleDeleteRoom}
         onDeletePeer={(p) => setPendingDeletePeer(p)}
+        onToast={showToast}
+      />
+
+      {/* Unified Global Settings Modal (bottom-left gear icon) */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        fontSize={fontSize}
+        mdPreview={mdPreview}
+        hudDisplayMode={state?.hudDisplayMode || "notch"}
+        globalRequireApproval={Boolean(state?.globalRequireApproval)}
+        modes={modes}
+        activeModeId={activeMode.id}
+        hiddenProjectCount={(workspacePrefs.hiddenProjects || []).length}
+        agyRuntime={state?.acpCapabilities?.agyRuntime || null}
+        onToggleTheme={setAppTheme}
+        onChangeFontSize={changeFontSize}
+        onToggleMdPreview={toggleMdPreview}
+        onChangeHudDisplayMode={async (mode) => {
+          await postJson("/api/mode", { hudDisplayMode: mode });
+          refreshNow();
+          showToast(
+            mode === "notch"
+              ? "已切回刘海双胶囊"
+              : mode === "floating"
+                ? "已切换为双弧悬浮球（整球可拖动）"
+                : "已切换为仅菜单栏（随时可按 ⌥⇧B 唤出）",
+          );
+        }}
+        onToggleGlobalApproval={async (v) => {
+          await postJson("/api/mode", { globalRequireApproval: v });
+          refreshNow();
+        }}
+        onChangeMode={async (modeId) => {
+          await postJson("/api/mode", { modeId });
+          refreshNow();
+          const m = modes.find((x) => x.id === modeId);
+          showToast(`默认协作模式已切为「${m?.name || modeId}」`);
+        }}
+        onOpenHiddenProjects={() => {
+          setSettingsOpen(false);
+          setHiddenModalOpen(true);
+        }}
+        onRefreshState={refreshNow}
         onToast={showToast}
       />
 
@@ -1120,6 +1163,12 @@ export function Workbench() {
       />
 
       <Toast message={toastMsg} />
+
+      <FilePreviewModal
+        filePath={previewFilePath}
+        onClose={() => setPreviewFilePath(null)}
+        onToast={showToast}
+      />
 
       {/* Image Lightbox */}
       {zoomSrc && (

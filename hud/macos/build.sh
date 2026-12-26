@@ -105,6 +105,6 @@ if [ -f "$AVATAR_DIR/codex.png" ]; then cp "$AVATAR_DIR/codex.png" "$RES/codex.p
 if [ -f "$AVATAR_DIR/antigravity.png" ]; then cp "$AVATAR_DIR/antigravity.png" "$RES/antigravity.png"; fi
 
 echo "Compiling native macOS Notch dual-capsule HUD..."
-swiftc -O -framework AppKit -framework SwiftUI -framework WebKit "$DIR/AgentBridgeHUD.swift" -o "$BIN"
+swiftc -O -framework AppKit -framework Carbon -framework SwiftUI -framework WebKit "$DIR/AgentBridgeHUD.swift" -o "$BIN"
 touch "$APP"
 echo "Built: $APP"

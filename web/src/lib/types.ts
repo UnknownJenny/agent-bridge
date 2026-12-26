@@ -269,6 +269,7 @@ export interface BridgeState {
   activeModeId: string;
   activeMode: BridgeMode;
   globalRequireApproval: boolean;
+  hudDisplayMode?: "notch" | "floating" | "menubar";
   workspacePrefs?: WorkspacePrefs;
   modes: BridgeMode[];
   peers: BridgePeer[];

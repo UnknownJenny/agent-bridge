@@ -13,7 +13,6 @@ import {
   Folder,
   FolderKanban,
   FolderOpen,
-  Moon,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -22,7 +21,7 @@ import {
   QrCode,
   RefreshCw,
   Search,
-  Sun,
+  Settings,
   Terminal,
   Trash2,
   X,
@@ -43,7 +42,6 @@ interface SidebarProps {
   selectedRoomId: string | null;
   selectedPeerId: string | null;
   filter: SidebarFilter;
-  theme: "light" | "dark";
   onFilterChange: (f: SidebarFilter) => void;
   onSelectRoom: (id: string) => void;
   onSelectPeer: (id: string, peerObj?: BridgePeer) => void;
@@ -55,7 +53,7 @@ interface SidebarProps {
   onOpenHiddenManager: () => void;
   onRefresh: () => void;
   onOpenRemote: () => void;
-  onToggleTheme: () => void;
+  onOpenSettings: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -68,7 +66,6 @@ export function Sidebar({
   selectedRoomId,
   selectedPeerId,
   filter,
-  theme,
   onFilterChange,
   onSelectRoom,
   onSelectPeer,
@@ -80,7 +77,7 @@ export function Sidebar({
   onOpenHiddenManager,
   onRefresh,
   onOpenRemote,
-  onToggleTheme,
+  onOpenSettings,
   onToast,
 }: SidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -838,11 +835,11 @@ export function Sidebar({
 
         <button
           type="button"
-          onClick={onToggleTheme}
-          title={theme === "dark" ? "切换浅色主题" : "切换深色主题"}
+          onClick={onOpenSettings}
+          title="全局设置（主题、字号、悬浮条、审批与 CLI 诊断）"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
         >
-          {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          <Settings className="h-4 w-4" />
         </button>
       </div>
 

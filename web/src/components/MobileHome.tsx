@@ -13,15 +13,14 @@ import {
   Folder,
   FolderKanban,
   MessageSquare,
-  Moon,
   MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
   Plus,
   Search,
+  Settings,
   Smartphone,
-  Sun,
   Terminal,
   Trash2,
   X,
@@ -38,7 +37,6 @@ interface MobileHomeProps {
   peers: BridgePeer[];
   workspacePrefs: WorkspacePrefs;
   quota?: QuotaSnapshot;
-  theme: "light" | "dark";
   onRefresh?: () => void;
   onSelectRoom: (id: string) => void;
   onSelectPeer: (id: string, peerObj?: BridgePeer) => void;
@@ -49,7 +47,7 @@ interface MobileHomeProps {
   onWorkspaceAction: (payload: Record<string, unknown>, toast?: string) => Promise<void>;
   onOpenHiddenManager: () => void;
   onOpenRemote: () => void;
-  onToggleTheme: () => void;
+  onOpenSettings: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -58,7 +56,6 @@ export function MobileHome({
   peers,
   workspacePrefs,
   quota,
-  theme,
   onRefresh,
   onSelectRoom,
   onSelectPeer,
@@ -69,7 +66,7 @@ export function MobileHome({
   onWorkspaceAction,
   onOpenHiddenManager,
   onOpenRemote,
-  onToggleTheme,
+  onOpenSettings,
   onToast,
 }: MobileHomeProps) {
   const [dockTab, setDockTab] = useState<"rooms" | "projects">("rooms");
@@ -407,11 +404,11 @@ export function MobileHome({
             </button>
             <button
               type="button"
-              onClick={onToggleTheme}
-              title="切换主题"
+              onClick={onOpenSettings}
+              title="设置"
               className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink)]"
             >
-              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              <Settings className="h-4 w-4" />
             </button>
           </div>
         </div>
