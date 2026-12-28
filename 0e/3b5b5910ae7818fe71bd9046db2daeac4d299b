@@ -1,0 +1,22 @@
+web/src/components/ui/PromptDialog.tsx
+  s_79390fc0be8289::t_8bbe29751589ff 27,50-53,55-56,70-78,82-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "0e3b5b5910ae7818fe71bd9046db2daeac4d299b",
+  "prompts": {},
+  "sessions": {
+    "s_79390fc0be8289": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "93f2bd1f-437e-4901-b53e-89f1460c7817",
+        "model": "gemini-4-neon-medium"
+      },
+      "human_author": "UnknownJenny <73896205+UnknownJenny@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_8bbe29751589ff": 56
+  }
+}
