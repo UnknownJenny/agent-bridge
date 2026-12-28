@@ -46,6 +46,8 @@ interface ComposerModelPopoverProps {
     codexEffort?: string;
     codexMode?: string;
   }) => Promise<void>;
+  peerConfig?: { model?: string; effort?: string; mode?: string };
+  onUpdatePeerConfig?: (patch: { model?: string; effort?: string; mode?: string }) => void;
 }
 
 export function ComposerModelPopover({
@@ -64,6 +66,8 @@ export function ComposerModelPopover({
   codexEffortOptions,
   shortEffort,
   onUpdateRoomConfig,
+  peerConfig,
+  onUpdatePeerConfig,
 }: ComposerModelPopoverProps) {
   const agyCat = modelCatalog?.antigravity;
   const cdxCat = modelCatalog?.codex;
@@ -239,29 +243,105 @@ export function ComposerModelPopover({
             </div>
           )}
         </>
-      ) : (
-        <div className="space-y-2 text-[12px]">
-          <div className="flex items-center gap-2 font-semibold text-[var(--ink)]">
-            {peer && <AgentAvatar agent={peer.client} size="xs" />}
-            <span>原厂会话模型配置</span>
-          </div>
-          <div className="flex justify-between text-[var(--ink-2)]">
-            <span className="text-[var(--muted)]">当前模型</span>
-            <span className="font-medium text-[var(--ink)]">{formatModelLabel(peer?.model)}</span>
-          </div>
-          {peer?.reasoningEffort && (
-            <div className="flex justify-between text-[var(--ink-2)]">
-              <span className="text-[var(--muted)]">推理档位</span>
-              <span className="font-medium text-[var(--ink)]">
-                {shortEffort(peer.reasoningEffort)}
-              </span>
+      ) : peer ? (
+        <div className="space-y-3 text-[12px]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-[var(--ink)]">
+              <AgentAvatar agent={peer.client} size="xs" />
+              <span>{peer.client === "codex" ? "Codex 本会话配置" : "Antigravity 本会话配置"}</span>
             </div>
-          )}
-          <p className="border-t border-[var(--border)] pt-2 text-[11.5px] leading-relaxed text-[var(--muted)]">
-            原厂桌面会话的模型与档位跟随对应 App 设置；双端畅聊室与侧边追问支持在此随时动态切换。
-          </p>
+            <span className="text-[10.5px] text-[var(--muted)]">按对话自动记忆</span>
+          </div>
+
+          {(() => {
+            const isCdx = peer.client === "codex";
+            const cat = isCdx ? cdxCat : agyCat;
+            const curModel =
+              peerConfig?.model || peer.model || cat?.defaultModel || (isCdx ? "gpt-6.1-sol" : "gemini-4-neon");
+            const curEffort =
+              peerConfig?.effort || peer.reasoningEffort || cat?.defaultEffort || (isCdx ? "medium" : "high");
+            const curMode = peerConfig?.mode || cat?.defaultMode || (isCdx ? "danger-full-access" : "default");
+            const cdxModelMeta = cdxCat?.models.find((m) => m.value === curModel);
+            const efforts = isCdx
+              ? (cdxModelMeta?.efforts?.length ? cdxModelMeta.efforts : ["low", "medium", "high", "xhigh"]).map((v) => ({
+                  value: v,
+                  name: cdxCat?.efforts.find((e) => e.value === v)?.name || shortEffort(v),
+                }))
+              : agyCat?.efforts || [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                  { value: "xhigh", name: "Extra" },
+                ];
+            return (
+              <>
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold text-[var(--muted)]">模型</div>
+                  <Combobox
+                    value={curModel}
+                    onChange={(v) => onUpdatePeerConfig?.({ model: v })}
+                    direction="up"
+                    options={(cat?.models || []).map((m) => ({
+                      value: m.value,
+                      label: m.name,
+                      description: m.contextWindow ? `${fmtTokens(m.contextWindow)} 上下文` : undefined,
+                    }))}
+                    searchPlaceholder={isCdx ? "搜索 Codex 模型…" : "搜索 Antigravity 模型…"}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[var(--muted)]">思考档位</div>
+                  <div className="grid grid-cols-4 gap-1 rounded-xl bg-[var(--bg-soft)] p-1">
+                    {efforts.map((ef) => (
+                      <button
+                        key={ef.value}
+                        type="button"
+                        onClick={() => onUpdatePeerConfig?.({ effort: ef.value })}
+                        className={`rounded-lg py-1.5 text-[11.5px] transition ${
+                          curEffort === ef.value
+                            ? "bg-[var(--bg-surface)] font-semibold text-[var(--ink)] shadow-2xs"
+                            : "text-[var(--muted)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        {shortEffort(ef.value) || ef.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {cat?.modes && cat.modes.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-[var(--muted)]">执行模式</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {cat.modes.map((m) => (
+                        <button
+                          key={m.value}
+                          type="button"
+                          title={m.description}
+                          onClick={() => onUpdatePeerConfig?.({ mode: m.value })}
+                          className={`rounded-xl border px-2.5 py-1.5 text-left transition ${
+                            curMode === m.value
+                              ? "border-[var(--ink)] bg-[var(--bg-soft)] text-[var(--ink)]"
+                              : "border-[var(--border)] text-[var(--ink-2)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          <div className="text-[12px] font-semibold">{m.name}</div>
+                          {m.description && (
+                            <div className="truncate text-[10.5px] text-[var(--muted)]">
+                              {m.description}
+                            </div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

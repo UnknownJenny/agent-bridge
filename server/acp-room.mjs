@@ -1000,14 +1000,48 @@ export class RoomManager {
     if (!rt || room.status !== "running") return null;
     const cleanQuotes = normalizeQuotes(quotes);
     const promptText = formatQuotesForPrompt(cleanQuotes) + userText;
-    rt.interjections.push(promptText);
-    const msg = { id: `rm_${id6()}`, sender: "user", target: "interject", text: userText, createdAtMs: Date.now() };
+    const msgId = `rm_${id6()}`;
+    rt.interjections.push({ id: msgId, text: promptText });
+    const msg = {
+      id: msgId,
+      sender: "user",
+      target: "interject",
+      text: userText,
+      queued: true,
+      createdAtMs: Date.now(),
+    };
     if (cleanQuotes.length > 0) msg.quotes = cleanQuotes;
     room.messages.push(msg);
     room.updatedAtMs = Date.now();
     this.save(room);
     this.onUpdate?.("room_updated");
     return room;
+  }
+
+  recallMessage(id, msgId) {
+    const room = this.rooms.get(id);
+    if (!room) return null;
+    const rt = this.runtimes.get(id);
+    const inQueue = Boolean(
+      rt &&
+        Array.isArray(rt.interjections) &&
+        rt.interjections.some((item) => typeof item !== "string" && item.id === msgId),
+    );
+    if (!inQueue) {
+      return { ok: false, delivered: true };
+    }
+    rt.interjections = rt.interjections.filter((item) =>
+      typeof item === "string" ? true : item.id !== msgId,
+    );
+    const idx = (room.messages || []).findIndex((m) => m.id === msgId);
+    let removed = null;
+    if (idx >= 0) {
+      [removed] = room.messages.splice(idx, 1);
+    }
+    room.updatedAtMs = Date.now();
+    this.save(room);
+    this.onUpdate?.("room_updated");
+    return { ok: true, room, removed };
   }
 
   stopRoom(id) {
@@ -1579,6 +1613,30 @@ export class RoomManager {
 
         if (rt.stopRequested) break;
 
+        // ALWAYS honor queued live human interjections BEFORE stopping on [DONE] or single-agent mode!
+        if (rt.interjections.length > 0) {
+          const drained = rt.interjections.splice(0);
+          const drainedIds = new Set(
+            drained.map((x) => (typeof x === "string" ? null : x.id)).filter(Boolean),
+          );
+          for (const m of room.messages || []) {
+            if (m.queued && drainedIds.has(m.id)) m.queued = false;
+          }
+          const queued = drained.map((x) => (typeof x === "string" ? x : x.text));
+          const fromLabel = currentSpeaker === "codex" ? "Codex" : "Antigravity";
+          const interjectBlock = `[人类刚刚实时插话，请优先按此回应并调整方向]\n${queued.map((t) => `- ${t}`).join("\n")}`;
+          if (isSingle) {
+            pendingInput = `${interjectBlock}\n\n${ROOM_DIRECTIVE}`;
+            // Keep same speaker in single-agent mode and grant an extra turn in budget
+            budget += 1;
+          } else {
+            pendingInput = `[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${replyText}\n\n${interjectBlock}\n\n请继续基于以上内容推进协作。\n\n${ROOM_DIRECTIVE}`;
+            currentSpeaker = currentSpeaker === "codex" ? "antigravity" : "codex";
+            if (room.turnCount - startTurn >= budget) budget += 1;
+          }
+          continue;
+        }
+
         if (/^\s*\[DONE\]\s*$/im.test(replyText) || /\[DONE\]\s*$/.test(replyText)) {
           const who = currentSpeaker === "codex" ? "Codex" : "Antigravity";
           room.messages.push({
@@ -1594,11 +1652,9 @@ export class RoomManager {
 
         if (isSingle) break;
 
-        // Hand off to the other agent, merging any live human interjections.
+        // Hand off to the other agent
         const fromLabel = currentSpeaker === "codex" ? "Codex" : "Antigravity";
-        const queued = rt.interjections.splice(0);
-        const interject = queued.length ? `\n\n[人类刚刚实时插话，请优先按此调整方向]\n${queued.map((t) => `- ${t}`).join("\n")}` : "";
-        pendingInput = `[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${replyText}${interject}\n\n请继续基于以上内容推进协作。\n\n${ROOM_DIRECTIVE}`;
+        pendingInput = `[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${replyText}\n\n请继续基于以上内容推进协作。\n\n${ROOM_DIRECTIVE}`;
         currentSpeaker = currentSpeaker === "codex" ? "antigravity" : "codex";
       }
 

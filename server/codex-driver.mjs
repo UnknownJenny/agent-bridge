@@ -836,3 +836,29 @@ export function readCodexTranscript(
     return empty;
   }
 }
+
+// Native history operations. Never emulate these by editing rollout files.
+export function codexHistoryRequest(threadId, action, { beforeTurnId, cursor, cwd } = {}) {
+  const methods = { turns: "thread/turns/list", fork: "thread/fork", revert: "thread/revert" };
+  if (!methods[action] || !threadId || (action === "revert" && !beforeTurnId)) {
+    return Promise.resolve({ ok: false, error: "无效的原厂历史操作" });
+  }
+  if (getActiveLockIds().has(threadId)) return Promise.resolve({ ok: false, error: "原厂会话被其他进程占用，请先停止或释放该会话" });
+  return runCodexAppServerSession({
+    cwd, timeoutMs: 30000,
+    onError: error => ({ ok: false, error }),
+    onTimeout: () => ({ ok: false, error: "原厂历史操作超时；请刷新确认状态后再操作" }),
+    onReady: ({ sendLine }) => sendLine({ jsonrpc: "2.0", id: 2, method: "thread/resume", params: { threadId } }),
+    onMessage: (msg, { sendLine, finish }) => {
+      if (![2, 3].includes(msg.id)) return;
+      if (msg.error) return finish({ ok: false, error: msg.error.message || "原厂操作失败" });
+      if (msg.id === 2) {
+        if (msg.result?.thread?.status?.type === "active") return finish({ ok: false, error: "请先停止当前轮，再操作历史" });
+        const params = action === "turns"
+          ? { threadId, limit: 30, sortDirection: "desc", itemsView: "summary", ...(cursor ? { cursor } : {}) }
+          : { threadId, ...(action === "fork" ? { deferGoalContinuation: true } : {}), ...(beforeTurnId ? { beforeTurnId } : {}) };
+        sendLine({ jsonrpc: "2.0", id: 3, method: methods[action], params });
+      } else finish({ ok: true, ...msg.result });
+    },
+  });
+}

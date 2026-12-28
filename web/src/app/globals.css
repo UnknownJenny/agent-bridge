@@ -205,6 +205,12 @@ body {
   display: block;
   cursor: zoom-in;
 }
+.md-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+  margin: 10px 0;
+}
 
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
@@ -217,4 +223,59 @@ body {
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
   border-radius: 999px;
+}
+
+/* ==========================================================================
+   Codex Native UI Mode (data-ui-style="codex")
+   Inspired by Codex Desktop & cy SwiftUI: flat editorial AI stream, crisp
+   neutral user pills, hairline borders, compact header, TurnRail & Phrases.
+   ========================================================================== */
+:root[data-ui-style="codex"],
+:root[data-theme="light"][data-ui-style="codex"] {
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f6f6f7;
+  --bg-surface: #ffffff;
+  --bg-soft: #efefef;
+  --border: #e7e7eb;
+  --border-strong: #d5d5dc;
+  --msg-agy-bg: transparent;
+  --msg-agy-border: transparent;
+  --msg-codex-bg: transparent;
+  --msg-codex-border: transparent;
+  --msg-user-bg: #f2f2f2;
+}
+
+:root[data-theme="dark"][data-ui-style="codex"] {
+  --bg-canvas: #101114;
+  --bg-sidebar: #17181c;
+  --bg-surface: #1b1d22;
+  --bg-soft: #24262c;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --msg-agy-bg: transparent;
+  --msg-agy-border: transparent;
+  --msg-codex-bg: transparent;
+  --msg-codex-border: transparent;
+  --msg-user-bg: #28292d;
+}
+
+:root[data-ui-style="codex"] article.ai-msg-card {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  padding-top: 2px !important;
+  padding-bottom: 2px !important;
+  border-radius: 0 !important;
+}
+
+:root[data-ui-style="codex"] .user-msg-pill {
+  border-radius: 18px !important;
+  padding-top: 10px !important;
+  padding-bottom: 10px !important;
+}
+
+:root[data-ui-style="codex"] .workbench-header {
+  padding-top: 9px !important;
+  padding-bottom: 9px !important;
 }

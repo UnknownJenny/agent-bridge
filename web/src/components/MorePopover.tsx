@@ -19,6 +19,7 @@ import type {
   BridgeRoom,
   WorkspacePrefs,
 } from "@/lib/types";
+import { NativeHistoryActions } from "./NativeHistoryActions";
 import { postJson } from "@/lib/api";
 
 interface MoreDrawerProps {
@@ -32,6 +33,7 @@ interface MoreDrawerProps {
   onDeleteRoom: (id: string) => void;
   onDeletePeer: (peer: BridgePeer) => void;
   onToast?: (msg: string) => void;
+  onHistoryChanged: (sessionKey?: string) => Promise<void>;
 }
 
 export function MoreDrawer({
@@ -45,6 +47,7 @@ export function MoreDrawer({
   onDeleteRoom,
   onDeletePeer,
   onToast,
+  onHistoryChanged,
 }: MoreDrawerProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -94,6 +97,7 @@ export function MoreDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-4 p-4">
+          {!room && peer && ["codex", "antigravity"].includes(peer.client) && <NativeHistoryActions key={peer.id} sessionKey={peer.id} onToast={onToast} onChanged={onHistoryChanged} />}
           {/* Room Archive & Full Resume IDs */}
           {room && (
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-3">

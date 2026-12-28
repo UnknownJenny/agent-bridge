@@ -105,6 +105,7 @@ export interface RoomMessage {
   statusText?: string;
   activities?: ActivityItem[];
   quotes?: QuoteItem[];
+  queued?: boolean;
   streaming?: boolean;
   failed?: boolean;
   interrupted?: boolean;
@@ -167,6 +168,7 @@ export interface SideThreadMessage {
   statusText?: string;
   activities?: ActivityItem[];
   quotes?: QuoteItem[];
+  queued?: boolean;
   streaming?: boolean;
   failed?: boolean;
   createdAtMs?: number;
@@ -270,6 +272,7 @@ export interface BridgeState {
   activeMode: BridgeMode;
   globalRequireApproval: boolean;
   hudDisplayMode?: "notch" | "floating" | "menubar";
+  defaultWorkspaceDir?: string;
   workspacePrefs?: WorkspacePrefs;
   modes: BridgeMode[];
   peers: BridgePeer[];

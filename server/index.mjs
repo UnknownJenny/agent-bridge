@@ -1,3 +1,4 @@
+import { nativeHistoryRequest } from "./native-history.mjs";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -59,6 +60,30 @@ const UPLOADS_ROOT = path.join(DATA_DIR, "uploads");
 const MESSAGES_FILE = path.join(DATA_DIR, "messages.jsonl");
 const STATE_FILE = path.join(DATA_DIR, "state.json");
 const TOKEN_FILE = path.join(DATA_DIR, "remote-token.txt");
+const DEFAULT_WORKSPACE_DIR = path.join(DATA_DIR, "workspaces");
+
+function expandHomePath(p) {
+  const raw = String(p || "").trim();
+  if (!raw) return "";
+  if (raw === "~") return os.homedir();
+  if (raw.startsWith("~/")) return path.join(os.homedir(), raw.slice(2));
+  return raw;
+}
+
+function getDefaultWorkspaceDir() {
+  const custom = expandHomePath(configState?.defaultWorkspaceDir || "");
+  return custom || DEFAULT_WORKSPACE_DIR;
+}
+
+function resolveSessionCwd(rawCwd) {
+  const explicit = expandHomePath(rawCwd);
+  if (explicit) return explicit;
+  const dir = getDefaultWorkspaceDir();
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {}
+  return dir;
+}
 const NEXT_OUT_DIR = path.resolve(__dirname, "../web/out");
 const STATIC_MIME = {
   ".html": "text/html; charset=utf-8",
@@ -289,6 +314,14 @@ function loadPersistedState() {
         configState = {
           activeModeId: saved.activeModeId || "free",
           globalRequireApproval: Boolean(saved.globalRequireApproval),
+          hudDisplayMode:
+            saved.hudDisplayMode === "notch" ||
+            saved.hudDisplayMode === "floating" ||
+            saved.hudDisplayMode === "menubar"
+              ? saved.hudDisplayMode
+              : "notch",
+          defaultWorkspaceDir:
+            typeof saved.defaultWorkspaceDir === "string" ? saved.defaultWorkspaceDir.trim() : "",
           workspacePrefs: normalizeWorkspacePrefs(saved.workspacePrefs),
         };
       }
@@ -495,6 +528,7 @@ function buildStateSnapshot() {
     activeMode,
     globalRequireApproval: configState.globalRequireApproval,
     hudDisplayMode: configState.hudDisplayMode || "notch",
+    defaultWorkspaceDir: getDefaultWorkspaceDir(),
     workspacePrefs: configState.workspacePrefs,
     modes,
     peers,
@@ -1248,6 +1282,15 @@ const server = http.createServer(async (req, res) => {
       ) {
         configState.hudDisplayMode = body.hudDisplayMode;
       }
+      if (typeof body.defaultWorkspaceDir === "string") {
+        const cleaned = expandHomePath(body.defaultWorkspaceDir);
+        if (cleaned) {
+          fs.mkdirSync(cleaned, { recursive: true, mode: 0o700 });
+          configState.defaultWorkspaceDir = cleaned;
+        } else {
+          configState.defaultWorkspaceDir = "";
+        }
+      }
       persistConfig();
       emitUpdate("mode_changed");
       sendJson(res, 200, { ok: true, ...configState });
@@ -1268,7 +1311,7 @@ const server = http.createServer(async (req, res) => {
       const mode = getMode(body.modeId || configState.activeModeId);
       const room = roomManager.createRoom({
         title: String(body.title || "").trim(),
-        cwd: String(body.cwd || process.cwd()).trim(),
+        cwd: resolveSessionCwd(body.cwd),
         maxTurns: Number(body.maxTurns || 4),
         firstSpeaker: String(body.firstSpeaker || "antigravity"),
         modeName: mode.name,
@@ -1492,6 +1535,27 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const roomRecallMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/messages\/([^/]+)$/);
+    if (req.method === "DELETE" && roomRecallMatch) {
+      const roomId = decodeURIComponent(roomRecallMatch[1]);
+      const msgId = decodeURIComponent(roomRecallMatch[2]);
+      const resRecall = roomManager.recallMessage(roomId, msgId);
+      if (!resRecall) {
+        sendJson(res, 404, { error: "Room not found" });
+        return;
+      }
+      if (!resRecall.ok) {
+        sendJson(res, resRecall.delivered ? 409 : 404, {
+          error: resRecall.delivered
+            ? "该消息已送达模型上下文，无法撤回"
+            : "Message not found",
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, room: resRecall.room });
+      return;
+    }
+
     // Side Thread endpoints (形态 A: 划词 / 针对某条消息的侧边追问抽屉)
     if (req.method === "GET" && url.pathname === "/api/side-threads") {
       const parentKey = url.searchParams.get("parentKey") || null;
@@ -1628,6 +1692,29 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: err?.message || "压缩失败" });
       }
       return;
+    }
+
+    const nativeHistoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/native-history$/);
+    if (req.method === "POST" && nativeHistoryMatch) {
+      const key = decodeURIComponent(nativeHistoryMatch[1]);
+      const peer = listAllPeers().find(p => p.id === key);
+      if (!peer) {
+        sendJson(res, 400, { error: "会话不存在" }); return;
+      }
+      const body = await readJsonBody(req);
+      if (!["capabilities", "turns", "fork", "revert"].includes(body.action) ||
+          (body.beforeTurnId != null && typeof body.beforeTurnId !== "string") ||
+          (body.action === "revert" && body.confirm !== true)) {
+        sendJson(res, 400, { error: "无效操作，回退需要明确确认" }); return;
+      }
+      const result = await nativeHistoryRequest(peer, body.action, {
+        beforeTurnId: body.beforeTurnId, cursor: body.cursor, confirm: body.confirm,
+      });
+      if (result.ok && ["fork", "revert"].includes(body.action)) {
+        peersCache = { at: 0, value: [] };
+        broadcast("state", buildStateSnapshot());
+      }
+      sendJson(res, result.ok ? 200 : 409, result); return;
     }
 
     const sessionCompactMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/compact$/);
@@ -1780,7 +1867,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/sessions/new") {
       const body = await readJsonBody(req);
       const client = String(body.client || "codex").toLowerCase();
-      const cwd = String(body.cwd || process.cwd()).trim();
+      const cwd = resolveSessionCwd(body.cwd);
       const title = String(body.title || "").trim();
       const text = String(body.text || "").trim();
       const model = String(body.model || "").trim();

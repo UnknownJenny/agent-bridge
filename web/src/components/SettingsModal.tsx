@@ -30,18 +30,22 @@ interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   theme: "light" | "dark";
+  uiStyle: "bridge" | "codex";
   fontSize: number;
   mdPreview: boolean;
   hudDisplayMode: "notch" | "floating" | "menubar";
+  defaultWorkspaceDir: string;
   globalRequireApproval: boolean;
   modes: BridgeMode[];
   activeModeId: string;
   hiddenProjectCount: number;
   agyRuntime?: AgyRuntimeInfo | null;
   onToggleTheme: (next: "light" | "dark") => void;
+  onChangeUiStyle: (next: "bridge" | "codex") => void;
   onChangeFontSize: (next: number) => void;
   onToggleMdPreview: () => void;
   onChangeHudDisplayMode: (mode: "notch" | "floating" | "menubar") => void;
+  onChangeDefaultWorkspaceDir: (dir: string) => Promise<void>;
   onToggleGlobalApproval: (v: boolean) => void;
   onChangeMode: (modeId: string) => void;
   onOpenHiddenProjects: () => void;
@@ -53,18 +57,22 @@ export function SettingsModal({
   open,
   onClose,
   theme,
+  uiStyle,
   fontSize,
   mdPreview,
   hudDisplayMode,
+  defaultWorkspaceDir,
   globalRequireApproval,
   modes,
   activeModeId,
   hiddenProjectCount,
   agyRuntime,
   onToggleTheme,
+  onChangeUiStyle,
   onChangeFontSize,
   onToggleMdPreview,
   onChangeHudDisplayMode,
+  onChangeDefaultWorkspaceDir,
   onToggleGlobalApproval,
   onChangeMode,
   onOpenHiddenProjects,
@@ -72,7 +80,13 @@ export function SettingsModal({
   onToast,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
+  const [workspaceInput, setWorkspaceInput] = useState(defaultWorkspaceDir);
+  const [savingWorkspace, setSavingWorkspace] = useState(false);
   const [agyBusy, setAgyBusy] = useState<"probe" | "update" | null>(null);
+
+  useEffect(() => {
+    if (open) setWorkspaceInput(defaultWorkspaceDir);
+  }, [open, defaultWorkspaceDir]);
   const [agyNote, setAgyNote] = useState<string | null>(null);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
@@ -184,6 +198,39 @@ export function SettingsModal({
 
                 <div className="h-px bg-[var(--border)]" />
 
+                {/* UI Layout Style (Default Cards vs Codex Native) */}
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[var(--ink)]">界面风格</div>
+                    <div className="text-[11.5px] text-[var(--muted)]">
+                      仅切换视觉排布（卡片流 vs 无框平铺流 + 紧凑侧边栏），所有功能完全一致
+                    </div>
+                  </div>
+                  <div className="inline-flex shrink-0 rounded-xl bg-[var(--bg-soft)] p-1">
+                    {(
+                      [
+                        ["bridge", "默认卡片"],
+                        ["codex", "Codex 原厂"],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => onChangeUiStyle(val)}
+                        className={`rounded-lg px-3 py-1 text-[12px] font-medium transition ${
+                          uiStyle === val
+                            ? "bg-[var(--bg-surface)] font-semibold text-[var(--ink)] shadow-2xs"
+                            : "text-[var(--ink-2)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="h-px bg-[var(--border)]" />
+
                 {/* Font Size */}
                 <div className="flex items-center justify-between gap-4">
                   <div>
@@ -262,6 +309,59 @@ export function SettingsModal({
                         {label}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="h-px bg-[var(--border)]" />
+
+                {/* Default Workspace Directory */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[var(--ink)]">默认工作目录</div>
+                      <div className="text-[11.5px] text-[var(--muted)]">
+                        新建畅聊室或会话未指定文件夹时，默认落在该目录下
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingWorkspace}
+                      onClick={async () => {
+                        setSavingWorkspace(true);
+                        try {
+                          await onChangeDefaultWorkspaceDir("");
+                        } finally {
+                          setSavingWorkspace(false);
+                        }
+                      }}
+                      className="shrink-0 text-[11.5px] font-medium text-[var(--muted)] hover:text-[var(--ink)] disabled:opacity-40"
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={workspaceInput}
+                      onChange={(e) => setWorkspaceInput(e.target.value)}
+                      placeholder="~/.agent-bridge/workspaces"
+                      className="h-9 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 font-mono text-[12px] text-[var(--ink)] outline-none focus:border-[var(--ink)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingWorkspace || workspaceInput.trim() === defaultWorkspaceDir}
+                      onClick={async () => {
+                        setSavingWorkspace(true);
+                        try {
+                          await onChangeDefaultWorkspaceDir(workspaceInput.trim());
+                        } finally {
+                          setSavingWorkspace(false);
+                        }
+                      }}
+                      className="h-9 shrink-0 rounded-xl bg-[var(--charcoal)] px-3.5 text-[12px] font-semibold text-[var(--charcoal-fg)] transition hover:opacity-90 disabled:opacity-35"
+                    >
+                      {savingWorkspace ? "保存中" : "保存"}
+                    </button>
                   </div>
                 </div>
               </>

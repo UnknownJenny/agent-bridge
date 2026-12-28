@@ -6,6 +6,7 @@ import {
   ArchiveRestore,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   ExternalLink,
   EyeOff,
@@ -42,6 +43,7 @@ interface SidebarProps {
   selectedRoomId: string | null;
   selectedPeerId: string | null;
   filter: SidebarFilter;
+  uiStyle?: "bridge" | "codex";
   onFilterChange: (f: SidebarFilter) => void;
   onSelectRoom: (id: string) => void;
   onSelectPeer: (id: string, peerObj?: BridgePeer) => void;
@@ -66,6 +68,7 @@ export function Sidebar({
   selectedRoomId,
   selectedPeerId,
   filter,
+  uiStyle = "bridge",
   onFilterChange,
   onSelectRoom,
   onSelectPeer,
@@ -83,8 +86,27 @@ export function Sidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  const [groupBy, setGroupBy] = useState<"project" | "time">("project");
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
   const [spinning, setSpinning] = useState(false);
+
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem("agent-bridge:sidebarGroupBy");
+      if (saved === "time" || saved === "project") setGroupBy(saved);
+    } catch {}
+  }, []);
+
+  const toggleGroupBy = () => {
+    setGroupBy((prev) => {
+      const next = prev === "project" ? "time" : "project";
+      try {
+        localStorage.setItem("agent-bridge:sidebarGroupBy", next);
+      } catch {}
+      return next;
+    });
+  };
   const [menu, setMenu] = useState<{
     open: boolean;
     x: number;
@@ -517,8 +539,25 @@ export function Sidebar({
           </div>
         </div>
 
-        {/* Restrained Monochrome Filter Pills */}
+        {/* Quiet Left View-Mode Icon (Project vs Time) + Restrained Monochrome Filter Pills */}
         <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <button
+            type="button"
+            onClick={toggleGroupBy}
+            title={
+              groupBy === "project"
+                ? "当前：按项目分组（点击切换为按最近时间排序）"
+                : "当前：按最近时间排序（点击切回按项目分组）"
+            }
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink)]"
+          >
+            {groupBy === "time" ? (
+              <Clock className="h-3.5 w-3.5" />
+            ) : (
+              <Folder className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <span className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border)]" />
           {(
             [
               ["all", "全部"],
@@ -595,11 +634,175 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Unified Project-Folder List */}
+      {/* Unified Project-Folder List or Flat Recent Timeline */}
       <div className="flex-1 overflow-y-auto px-3 pb-4 pt-1 space-y-4">
         {projectGroups.length === 0 ? (
           <div className="py-10 text-center text-[12px] text-[var(--muted)]">
             {showArchived ? "暂无已归档会话" : "暂无匹配会话"}
+          </div>
+        ) : groupBy === "time" ? (
+          <div className="space-y-1">
+            {projectGroups
+              .flatMap(([proj, g]) => g.entries.map((entry) => ({ proj, entry })))
+              .sort((a, b) => {
+                const pa = pinnedItemSet.has(a.entry.itemKey) ? 1 : 0;
+                const pb = pinnedItemSet.has(b.entry.itemKey) ? 1 : 0;
+                if (pa !== pb) return pb - pa;
+                const ta =
+                  a.entry.kind === "room"
+                    ? a.entry.room.updatedAtMs || a.entry.room.createdAtMs || 0
+                    : a.entry.peer.lastSeenMs || 0;
+                const tb =
+                  b.entry.kind === "room"
+                    ? b.entry.room.updatedAtMs || b.entry.room.createdAtMs || 0
+                    : b.entry.peer.lastSeenMs || 0;
+                return tb - ta;
+              })
+              .map(({ proj, entry }) => {
+                const itemPinned = pinnedItemSet.has(entry.itemKey);
+                const isCodexCompact = uiStyle === "codex";
+                if (entry.kind === "room") {
+                  const r = entry.room;
+                  const active = r.id === selectedRoomId;
+                  const isRunning = r.status === "running";
+                  return isCodexCompact ? (
+                    <div
+                      key={r.id}
+                      title={`${r.title} · ${proj}`}
+                      onClick={() => onSelectRoom(r.id)}
+                      onContextMenu={(e) => openRoomMenu(e, r)}
+                      className={`group/row flex h-[31px] w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2 text-left transition ${
+                        active
+                          ? "bg-[var(--ink)]/[0.08] font-medium text-[var(--ink)]"
+                          : "text-[var(--ink-2)] hover:bg-[var(--ink)]/[0.04]"
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate text-[13px]">{r.title}</span>
+                      <span className="max-w-[76px] shrink-0 truncate text-[11px] text-[var(--muted)]">
+                        {relTime(r.updatedAtMs || r.createdAtMs)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      key={r.id}
+                      onClick={() => onSelectRoom(r.id)}
+                      onContextMenu={(e) => openRoomMenu(e, r)}
+                      className={`group/row flex w-full cursor-pointer flex-col gap-1 rounded-xl px-3 py-2 text-left transition ${
+                        active
+                          ? "bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
+                          : "text-[var(--ink-2)] hover:bg-[var(--bg-soft)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`line-clamp-1 text-[13.5px] ${
+                            active ? "font-semibold text-[var(--charcoal-fg)]" : "font-medium text-[var(--ink)]"
+                          }`}
+                        >
+                          {r.title}
+                        </span>
+                        <button
+                          type="button"
+                          title="更多操作"
+                          onClick={(e) => openRoomMenu(e, r)}
+                          className={`shrink-0 rounded-full p-0.5 opacity-0 transition group-hover/row:opacity-100 ${
+                            active
+                              ? "hover:bg-white/20 text-[var(--charcoal-fg)]"
+                              : "hover:bg-black/10 text-[var(--muted)]"
+                          }`}
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div
+                        className={`flex items-center gap-1.5 text-[12px] ${
+                          active ? "opacity-75" : "text-[var(--muted)]"
+                        }`}
+                      >
+                        <span className="inline-flex items-center -space-x-1">
+                          <AgentAvatar agent="antigravity" size="xs" />
+                          <AgentAvatar agent="codex" size="xs" />
+                        </span>
+                        {itemPinned && <Pin className="h-3 w-3 shrink-0" />}
+                        {isRunning && (
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
+                        )}
+                        <span className="truncate">{proj}</span>
+                        <span>·</span>
+                        <span className="shrink-0">{relTime(r.updatedAtMs || r.createdAtMs)}</span>
+                      </div>
+                    </div>
+                  );
+                }
+                const p = entry.peer;
+                const active = !selectedRoomId && p.id === selectedPeerId;
+                const isRunning = p.state === "running";
+                return isCodexCompact ? (
+                  <div
+                    key={p.id}
+                    title={`${p.title} · ${proj}`}
+                    onClick={() => onSelectPeer(p.id, p)}
+                    onContextMenu={(e) => openPeerMenu(e, p)}
+                    className={`group/row flex h-[31px] w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2 text-left transition ${
+                      active
+                        ? "bg-[var(--ink)]/[0.08] font-medium text-[var(--ink)]"
+                        : "text-[var(--ink-2)] hover:bg-[var(--ink)]/[0.04]"
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{p.title}</span>
+                    <span className="max-w-[76px] shrink-0 truncate text-[11px] text-[var(--muted)]">
+                      {relTime(p.lastSeenMs)}
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    key={p.id}
+                    onClick={() => onSelectPeer(p.id, p)}
+                    onContextMenu={(e) => openPeerMenu(e, p)}
+                    className={`group/row flex w-full cursor-pointer flex-col gap-1 rounded-xl px-3 py-2 text-left transition ${
+                      active
+                        ? "bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
+                        : "text-[var(--ink-2)] hover:bg-[var(--bg-soft)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`line-clamp-1 text-[13.5px] ${
+                          active ? "font-semibold text-[var(--charcoal-fg)]" : "font-normal text-[var(--ink)]"
+                        }`}
+                      >
+                        {p.title}
+                      </span>
+                      <button
+                        type="button"
+                        title="更多操作"
+                        onClick={(e) => openPeerMenu(e, p)}
+                        className={`shrink-0 rounded-full p-0.5 opacity-0 transition group-hover/row:opacity-100 ${
+                          active
+                            ? "hover:bg-white/20 text-[var(--charcoal-fg)]"
+                            : "hover:bg-black/10 text-[var(--muted)]"
+                        }`}
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div
+                      className={`flex items-center gap-1.5 text-[12px] ${
+                        active ? "opacity-75" : "text-[var(--muted)]"
+                      }`}
+                    >
+                      <AgentAvatar agent={p.client} size="xs" />
+                      {itemPinned && <Pin className="h-3 w-3 shrink-0" />}
+                      {isRunning && (
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
+                      )}
+                      <span className="truncate">{proj}</span>
+                      <span>·</span>
+                      <span className="shrink-0">{relTime(p.lastSeenMs)}</span>
+                    </div>
+                  </div>
+                );
+              })}
           </div>
         ) : (
           projectGroups.map(([proj, group]) => {
@@ -656,15 +859,64 @@ export function Sidebar({
                 </div>
 
                 {/* Folder Children */}
-                {!collapsed && (
-                  <div className="space-y-0.5 pl-2.5">
-                    {group.entries.map((entry) => {
+                {!collapsed && (() => {
+                  const isCodexCompact = uiStyle === "codex";
+                  const showAllInGroup =
+                    Boolean(sq) ||
+                    showArchived ||
+                    expandedProjects.has(proj) ||
+                    group.entries.length <= 5;
+                  const visibleEntries = showAllInGroup
+                    ? group.entries
+                    : group.entries.slice(0, 5);
+                  const hiddenCount = group.entries.length - visibleEntries.length;
+
+                  return (
+                  <div className={isCodexCompact ? "space-y-0.5 pl-4" : "space-y-0.5 pl-2.5"}>
+                    {visibleEntries.map((entry) => {
                       const itemPinned = pinnedItemSet.has(entry.itemKey);
 
                       if (entry.kind === "room") {
                         const r = entry.room;
                         const active = r.id === selectedRoomId;
                         const isRunning = r.status === "running";
+                        if (isCodexCompact) {
+                          return (
+                            <div
+                              key={r.id}
+                              title={r.title}
+                              onClick={() => onSelectRoom(r.id)}
+                              onContextMenu={(e) => openRoomMenu(e, r)}
+                              className={`group/row flex h-[31px] w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2 text-left transition ${
+                                active
+                                  ? "bg-[var(--ink)]/[0.08] font-medium text-[var(--ink)]"
+                                  : "text-[var(--ink-2)] hover:bg-[var(--ink)]/[0.04]"
+                              }`}
+                            >
+                              <span className="min-w-0 flex-1 truncate text-[13px]">
+                                {r.title}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {isRunning && (
+                                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
+                                )}
+                                {itemPinned && <Pin className="h-3 w-3 text-[var(--muted)]" />}
+                                <button
+                                  type="button"
+                                  title="更多操作"
+                                  onClick={(e) => openRoomMenu(e, r)}
+                                  className="hidden rounded-full p-0.5 text-[var(--muted)] hover:bg-black/10 group-hover/row:inline-flex"
+                                >
+                                  <MoreHorizontal className="h-3.5 w-3.5" />
+                                </button>
+                                <span className="inline-flex items-center -space-x-1 group-hover/row:hidden">
+                                  <AgentAvatar agent="antigravity" size="xs" />
+                                  <AgentAvatar agent="codex" size="xs" />
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        }
                         return (
                           <div
                             key={r.id}
@@ -723,6 +975,42 @@ export function Sidebar({
                       const p = entry.peer;
                       const active = !selectedRoomId && p.id === selectedPeerId;
                       const isRunning = p.state === "running";
+                      if (isCodexCompact) {
+                        return (
+                          <div
+                            key={p.id}
+                            title={p.title}
+                            onClick={() => onSelectPeer(p.id, p)}
+                            onContextMenu={(e) => openPeerMenu(e, p)}
+                            className={`group/row flex h-[31px] w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2 text-left transition ${
+                              active
+                                ? "bg-[var(--ink)]/[0.08] font-medium text-[var(--ink)]"
+                                : "text-[var(--ink-2)] hover:bg-[var(--ink)]/[0.04]"
+                            }`}
+                          >
+                            <span className="min-w-0 flex-1 truncate text-[13px]">
+                              {p.title}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {isRunning && (
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
+                              )}
+                              {itemPinned && <Pin className="h-3 w-3 text-[var(--muted)]" />}
+                              <button
+                                type="button"
+                                title="更多操作"
+                                onClick={(e) => openPeerMenu(e, p)}
+                                className="hidden rounded-full p-0.5 text-[var(--muted)] hover:bg-black/10 group-hover/row:inline-flex"
+                              >
+                                <MoreHorizontal className="h-3.5 w-3.5" />
+                              </button>
+                              <span className="inline-flex group-hover/row:hidden">
+                                <AgentAvatar agent={p.client} size="xs" />
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
                         <div
                           key={p.id}
@@ -778,8 +1066,29 @@ export function Sidebar({
                         </div>
                       );
                     })}
+                    {group.entries.length > 5 && !sq && !showArchived && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedProjects((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(proj)) next.delete(proj);
+                            else next.add(proj);
+                            return next;
+                          })
+                        }
+                        className={`flex w-full items-center text-left text-[12.5px] text-[var(--muted)] transition hover:text-[var(--ink)] ${
+                          isCodexCompact
+                            ? "h-[31px] rounded-[9px] px-2 hover:bg-[var(--ink)]/[0.04]"
+                            : "mt-0.5 rounded-xl px-3 py-1.5 hover:bg-[var(--bg-soft)]"
+                        }`}
+                      >
+                        {showAllInGroup ? "收起" : `展开显示（还有 ${hiddenCount} 条）`}
+                      </button>
+                    )}
                   </div>
-                )}
+                  );
+                })()}
               </div>
             );
           })

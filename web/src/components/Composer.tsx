@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
+  Bookmark,
   ChevronDown,
   Maximize2,
   Mic,
@@ -29,6 +30,7 @@ import { useVoiceInput } from "@/lib/useVoiceInput";
 import { AgentAvatar } from "./AgentAvatar";
 import { ContextRing } from "./ContextRing";
 import { ComposerModelPopover, ComposerUsagePopover } from "./ComposerPopovers";
+import { PhrasesModal } from "./PhrasesModal";
 
 interface ComposerProps {
   room: BridgeRoom | null;
@@ -51,6 +53,8 @@ interface ComposerProps {
     codexEffort?: string;
     codexMode?: string;
   }) => Promise<void>;
+  peerConfig?: { model?: string; effort?: string; mode?: string };
+  onUpdatePeerConfig?: (patch: { model?: string; effort?: string; mode?: string }) => void;
   onSend: (payload: {
     text: string;
     images: string[];
@@ -61,6 +65,7 @@ interface ComposerProps {
   onContinueRoom: () => Promise<void>;
   onStopRoom: () => Promise<void>;
   externalDraft?: { id: number; text: string } | null;
+  uiStyle?: "bridge" | "codex";
 }
 
 type MentionEntry =
@@ -123,11 +128,14 @@ export function Composer({
   onRoomTargetChange,
   onModeChange,
   onUpdateRoomConfig,
+  peerConfig,
+  onUpdatePeerConfig,
   onSend,
   onCompact,
   onContinueRoom,
   onStopRoom,
   externalDraft,
+  uiStyle = "bridge",
 }: ComposerProps) {
   const draftKey = `agent-bridge:draft:${room?.id || peer?.id || "__global__"}`;
   const [text, setText] = useState("");
@@ -143,6 +151,7 @@ export function Composer({
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [usageMenuOpen, setUsageMenuOpen] = useState(false);
   const [modelTab, setModelTab] = useState<"antigravity" | "codex">("antigravity");
+  const [phrasesOpen, setPhrasesOpen] = useState(false);
   const [sending, setSending] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -467,7 +476,12 @@ export function Composer({
           ? "模型与档位 · Plan"
           : "模型与档位"
     : peer
-      ? `${formatModelLabel(peer.model)}${peer.reasoningEffort ? ` · ${shortEffort(peer.reasoningEffort)}` : ""}`
+      ? (() => {
+          const effModel = peerConfig?.model || peer.model;
+          const effEffort = peerConfig?.effort || peer.reasoningEffort;
+          const effMode = peerConfig?.mode;
+          return `${formatModelLabel(effModel)}${effEffort ? ` · ${shortEffort(effEffort)}` : ""}${effMode === "plan" ? " · Plan" : ""}`;
+        })()
       : "模型";
 
   // Unified context window usage calculation (for ContextRing)
@@ -688,6 +702,8 @@ export function Composer({
             codexEffortOptions={codexEffortOptions}
             shortEffort={shortEffort}
             onUpdateRoomConfig={onUpdateRoomConfig}
+            peerConfig={peerConfig}
+            onUpdatePeerConfig={onUpdatePeerConfig}
           />
         )}
 
@@ -863,7 +879,7 @@ export function Composer({
               }}
               placeholder={
                 isRunning
-                  ? "输入实时插话，当前轮结束后自动注入…（⌘↵）"
+                  ? "输入排队追加，当前轮结束后自动注入…（⌘↵）"
                   : room
                     ? "输入消息，@Codex 或 @Gemini 点名回答，支持 / 指令，⌘↵ 发送"
                     : "输入指令，支持 / 斜杠指令、@ 引用对话、⌘V 贴图…（⌘↵）"
@@ -913,6 +929,14 @@ export function Composer({
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)] transition hover:border-[var(--border-strong)]"
               >
                 <AtSign className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPhrasesOpen(true)}
+                title="快捷短语（常用提示词模板）"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink)]"
+              >
+                <Bookmark className="h-3.5 w-3.5" />
               </button>
 
               <button
@@ -1016,7 +1040,7 @@ export function Composer({
                 type="button"
                 onClick={handleSubmit}
                 disabled={sending || (!text.trim() && images.length === 0 && quotes.length === 0)}
-                title={isRunning ? "实时插话" : "发送"}
+                title={isRunning ? "排队追加" : "发送"}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--charcoal)] text-[var(--charcoal-fg)] transition hover:opacity-85 disabled:opacity-35"
               >
                 <ArrowUp className="h-4 w-4" />
@@ -1025,6 +1049,18 @@ export function Composer({
           </div>
         </div>
       </div>
+
+      <PhrasesModal
+        open={phrasesOpen}
+        onClose={() => setPhrasesOpen(false)}
+        initialDraft={text}
+        onInsert={(snippet) => {
+          const cur = text;
+          const sep = cur && !/[\s\n]$/.test(cur) ? "\n" : "";
+          updateText(`${cur}${sep}${snippet}`);
+          requestAnimationFrame(() => textareaRef.current?.focus());
+        }}
+      />
     </div>
   );
 }

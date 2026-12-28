@@ -20,6 +20,7 @@ interface NewModalProps {
   initialTab?: "room" | "codex" | "antigravity";
   initialCwd?: string;
   initialProjectId?: string;
+  defaultWorkspaceDir?: string;
   peers: BridgePeer[];
   modes: BridgeMode[];
   activeModeId: string;
@@ -44,6 +45,7 @@ export function NewSessionModal({
   initialTab = "room",
   initialCwd = "",
   initialProjectId = "",
+  defaultWorkspaceDir = "",
   peers,
   modes,
   activeModeId,
@@ -64,18 +66,21 @@ export function NewSessionModal({
 
   const cwdOptions = useMemo<ComboboxOption[]>(() => {
     const dirs = Array.from(
-      new Set(peers.map((p) => p.cwd).filter((x): x is string => Boolean(x))),
+      new Set(
+        [defaultWorkspaceDir, ...peers.map((p) => p.cwd)].filter((x): x is string => Boolean(x)),
+      ),
     );
     return dirs.map((dir) => {
       const base = dir.split("/").filter(Boolean).pop() || dir;
+      const isDefault = Boolean(defaultWorkspaceDir && dir === defaultWorkspaceDir);
       return {
         value: dir,
-        label: base,
+        label: isDefault ? `${base}（默认工作目录）` : base,
         description: dir,
         icon: <Folder className="h-3.5 w-3.5 text-[var(--muted)]" />,
       };
     });
-  }, [peers]);
+  }, [peers, defaultWorkspaceDir]);
 
   const speakerOptions = useMemo<ComboboxOption[]>(
     () => [
@@ -109,7 +114,7 @@ export function NewSessionModal({
   useEffect(() => {
     if (open) {
       setTab(initialTab);
-      setCwd(initialCwd || cwdOptions[0]?.value || "");
+      setCwd(initialCwd || "");
       setModeId(activeModeId);
       setTitle("");
       setPrompt("");

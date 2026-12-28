@@ -9,6 +9,7 @@ import {
   CornerUpLeft,
   History,
   MessageSquarePlus,
+  PenLine,
   Quote,
   RotateCcw,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { MarkdownView } from "./MarkdownView";
 import { QuoteList } from "./QuoteCard";
 import { ThinkingBlock } from "./ThinkingBlock";
+import { TurnRail, type TurnRailItem } from "./TurnRail";
 
 interface MessageStreamProps {
   room: BridgeRoom | null;
@@ -36,12 +38,14 @@ interface MessageStreamProps {
   recentMessages: BridgeMessage[];
   peers: BridgePeer[];
   mdPreview: boolean;
+  uiStyle?: "bridge" | "codex";
   onDecideApproval: (id: string, decision: "approve" | "reject", editedText?: string) => void;
   onSwitchToChat: () => void;
   onZoomImage: (src: string) => void;
   onQuote: (quote: QuoteItem) => void;
   onSideAsk: (quote: QuoteItem) => void;
   onReuseText?: (text: string) => void;
+  onRecallRoomMessage?: (msgId: string, text: string) => Promise<void>;
   onAskOtherAgent?: (targetAgent: "codex" | "antigravity", quote: QuoteItem) => void;
   onRetryFailed?: () => void;
   onToast?: (msg: string) => void;
@@ -109,12 +113,14 @@ export function MessageStream({
   recentMessages,
   peers,
   mdPreview,
+  uiStyle = "bridge",
   onDecideApproval,
   onSwitchToChat,
   onZoomImage,
   onQuote,
   onSideAsk,
   onReuseText,
+  onRecallRoomMessage,
   onAskOtherAgent,
   onRetryFailed,
   onToast,
@@ -133,7 +139,55 @@ export function MessageStream({
   const [logScope, setLogScope] = useState<"current" | "all">("current");
   const [selPop, setSelPop] = useState<SelectionPopover | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [activeRailId, setActiveRailId] = useState<string | null>(null);
   const prevLenRef = useRef(0);
+
+  const turnRailItems = useMemo<TurnRailItem[]>(() => {
+    if (centerView !== "chat") return [];
+    if (room) {
+      const msgs = room.messages || [];
+      const out: TurnRailItem[] = [];
+      for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (m.sender !== "user") continue;
+        let replyText = "";
+        for (let j = i + 1; j < msgs.length; j++) {
+          if (msgs[j].sender === "user") break;
+          if (msgs[j].sender !== "system" && msgs[j].text?.trim()) {
+            replyText = msgs[j].text.trim();
+          }
+        }
+        out.push({
+          id: m.id,
+          domId: `turn-${m.id}`,
+          question: (m.text || "").trim(),
+          answer: replyText,
+          time: clockTime(m.createdAtMs) || undefined,
+        });
+      }
+      return out;
+    }
+    if (peer) {
+      const out: TurnRailItem[] = [];
+      for (let i = 0; i < turns.length; i++) {
+        const t = turns[i];
+        if (t.role !== "user") continue;
+        let replyText = "";
+        for (let j = i + 1; j < turns.length; j++) {
+          if (turns[j].role === "user") break;
+          if (turns[j].text?.trim()) replyText = turns[j].text.trim();
+        }
+        out.push({
+          id: `native-${i}`,
+          domId: `turn-native-${i}`,
+          question: (t.text || "").trim(),
+          answer: replyText,
+        });
+      }
+      return out;
+    }
+    return [];
+  }, [uiStyle, centerView, room, peer, turns]);
   const restoredKeyRef = useRef("");
   const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -390,6 +444,18 @@ export function MessageStream({
         </div>
       )}
 
+      {/* Right-Edge Minimalist Turn Rail (available across all UI styles) */}
+      {centerView === "chat" && (
+        <TurnRail
+          items={turnRailItems}
+          activeId={activeRailId}
+          onSelect={(domId) => {
+            setActiveRailId(domId);
+            document.getElementById(domId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }}
+        />
+      )}
+
       {/* Floating Selection Popover (引用 / 侧边追问) */}
       {selPop && (
         <div
@@ -588,18 +654,20 @@ export function MessageStream({
                       <div
                         data-quote-source={userSource}
                         data-quote-sender="user"
-                        className="max-w-[85%] rounded-2xl rounded-br-[6px] bg-[var(--msg-user-bg)] px-4 py-3.5 md:max-w-[78%] md:px-5"
+                        className="user-msg-pill max-w-[85%] rounded-2xl rounded-br-[6px] bg-[var(--msg-user-bg)] px-4 py-3.5 md:max-w-[78%] md:px-5"
                       >
                         <div className="mb-1.5 flex items-center justify-between gap-3 text-[12px] text-[var(--muted)]">
                           <div className="flex items-center gap-2">
                             <span>
-                              {msg.target === "interject"
-                                ? "你 · 实时插话"
-                                : msg.target === "antigravity"
-                                  ? "你 → Agy"
-                                  : msg.target === "codex"
-                                    ? "你 → Codex"
-                                    : "你"}
+                              {msg.queued
+                                ? "你 · 排队中（未送达）"
+                                : msg.target === "interject"
+                                  ? "你 · 排队追加"
+                                  : msg.target === "antigravity"
+                                    ? "你 → Agy"
+                                    : msg.target === "codex"
+                                      ? "你 → Codex"
+                                      : "你"}
                             </span>
                             <span>·</span>
                             <span>{clockTime(msg.createdAtMs) || relTime(msg.createdAtMs)}</span>
@@ -617,16 +685,26 @@ export function MessageStream({
                                 <Copy className="h-3.5 w-3.5" />
                               )}
                             </button>
-                            {onReuseText && (
+                            {msg.queued && onRecallRoomMessage ? (
+                              <button
+                                type="button"
+                                onClick={() => onRecallRoomMessage(msg.id, msg.text || "")}
+                                title="撤回这条未送达的插话并放回输入框"
+                                className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                              >
+                                <CornerUpLeft className="h-3 w-3" />
+                                撤回
+                              </button>
+                            ) : onReuseText ? (
                               <button
                                 type="button"
                                 onClick={() => onReuseText(msg.text || "")}
-                                title="填入输入框重新编辑"
+                                title="回填到输入框编辑重发"
                                 className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
                               >
-                                <CornerUpLeft className="h-3.5 w-3.5" />
+                                <PenLine className="h-3.5 w-3.5" />
                               </button>
-                            )}
+                            ) : null}
                             <button
                               type="button"
                               onClick={() =>
@@ -836,7 +914,7 @@ export function MessageStream({
                                 borderColor: brand.bubbleBorder,
                               }
                         }
-                        className={`rounded-2xl rounded-tl-[6px] border px-4 py-3.5 transition md:px-5 md:py-4 ${
+                        className={`ai-msg-card rounded-2xl rounded-tl-[6px] border px-4 py-3.5 transition md:px-5 md:py-4 ${
                           msg.failed ? "border-[var(--danger)]/30 bg-[var(--danger-soft)]" : ""
                         } ${isCollapsed ? "cursor-pointer hover:border-[var(--border-strong)]" : ""}`}
                       >
@@ -895,11 +973,11 @@ export function MessageStream({
                 if (t.role === "user") {
                   const userSource = "你的发言";
                   return (
-                    <div key={i} className="group/msg flex justify-end">
+                    <div key={i} id={`turn-native-${i}`} className="group/msg flex justify-end">
                       <div
                         data-quote-source={userSource}
                         data-quote-sender="user"
-                        className="max-w-[85%] rounded-2xl rounded-br-[6px] bg-[var(--msg-user-bg)] px-4 py-3.5 md:max-w-[78%] md:px-5"
+                        className="user-msg-pill max-w-[85%] rounded-2xl rounded-br-[6px] bg-[var(--msg-user-bg)] px-4 py-3.5 md:max-w-[78%] md:px-5"
                       >
                         <div className="mb-1 flex items-center justify-end gap-0.5 opacity-75 transition md:opacity-0 md:group-hover/msg:opacity-100">
                           <button
@@ -914,26 +992,26 @@ export function MessageStream({
                               <Copy className="h-3.5 w-3.5" />
                             )}
                           </button>
-                          {onReuseText && (
+                            {onReuseText && (
+                              <button
+                                type="button"
+                                onClick={() => onReuseText(t.text || "")}
+                                title="回填到输入框编辑重发"
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                              >
+                                <PenLine className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => onReuseText(t.text || "")}
-                              title="填入输入框重新编辑"
-                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
-                            >
-                              <CornerUpLeft className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onQuote({
-                                id: `q_${Date.now()}`,
-                                text: (t.text || "").slice(0, 1500),
-                                source: userSource,
-                                sender: "user",
-                              })
-                            }
+                              onClick={() =>
+                                onQuote({
+                                  id: `q_${Date.now()}`,
+                                  text: (t.text || "").slice(0, 1500),
+                                  source: userSource,
+                                  sender: "user",
+                                })
+                              }
                             title="引用本条消息"
                             className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
                           >
@@ -965,9 +1043,19 @@ export function MessageStream({
                 }
                 const brand = getAgentBrand(peer.client);
                 const turnSource = `${brand.name} · 原厂对话`;
+                const nativeTurnId = `native-a-${i}`;
+                const canCollapse = !t.streaming;
+                const isCollapsed = canCollapse && collapsedIds.has(nativeTurnId);
                 return (
-                  <div key={i} className="group/msg flex items-start gap-3">
-                    <div className="pt-0.5">
+                  <div
+                    key={i}
+                    id={`turn-${nativeTurnId}`}
+                    className="group/msg flex items-start gap-3"
+                  >
+                    <div
+                      onClick={() => canCollapse && toggleTurn(nativeTurnId)}
+                      className={`pt-0.5 ${canCollapse ? "cursor-pointer" : ""}`}
+                    >
                       <AgentAvatar
                         agent={peer.client}
                         size="md"
@@ -975,7 +1063,12 @@ export function MessageStream({
                       />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 px-1">
+                      <div
+                        onClick={() => canCollapse && toggleTurn(nativeTurnId)}
+                        className={`flex items-center justify-between gap-2 rounded-lg px-1 py-0.5 transition ${
+                          canCollapse ? "cursor-pointer select-none hover:bg-[var(--bg-soft)]/60" : ""
+                        }`}
+                      >
                         <div className="flex items-center gap-2 text-[12px]">
                           <span className="font-semibold text-[var(--ink)]">{brand.name}</span>
                           {t.streaming && (
@@ -984,72 +1077,112 @@ export function MessageStream({
                             </span>
                           )}
                         </div>
-                        {!t.streaming && t.text && (
-                          <div className="flex items-center gap-0.5 opacity-80 transition md:opacity-0 md:group-hover/msg:opacity-100">
-                            <button
-                              type="button"
-                              onClick={() => copyMessage(`pa_${i}`, t.text || "")}
-                              title="复制本条回复"
-                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+                        <div className="flex items-center gap-1">
+                          {!t.streaming && t.text && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center gap-0.5 opacity-80 transition md:opacity-0 md:group-hover/msg:opacity-100"
                             >
-                              {copiedKey === `pa_${i}` ? (
-                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              <button
+                                type="button"
+                                onClick={() => copyMessage(`pa_${i}`, t.text || "")}
+                                title="复制本条回复"
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+                              >
+                                {copiedKey === `pa_${i}` ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onQuote({
+                                    id: `q_${Date.now()}`,
+                                    text: (t.text || "").slice(0, 1500),
+                                    source: turnSource,
+                                    sender: peer.client,
+                                  })
+                                }
+                                title="引用本条回复"
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+                              >
+                                <Quote className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSideAsk({
+                                    id: `q_${Date.now()}`,
+                                    text: (t.text || "").slice(0, 1500),
+                                    source: turnSource,
+                                    sender: peer.client,
+                                  })
+                                }
+                                title="针对本条发起侧边追问"
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+                              >
+                                <MessageSquarePlus className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                          {canCollapse && (
+                            <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[12px] text-[var(--muted)] hover:text-[var(--ink)]">
+                              {isCollapsed ? (
+                                <>
+                                  展开 <ChevronRight className="h-3.5 w-3.5" />
+                                </>
                               ) : (
-                                <Copy className="h-3.5 w-3.5" />
+                                <>
+                                  收起 <ChevronDown className="h-3.5 w-3.5" />
+                                </>
                               )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onQuote({
-                                  id: `q_${Date.now()}`,
-                                  text: (t.text || "").slice(0, 1500),
-                                  source: turnSource,
-                                  sender: peer.client,
-                                })
-                              }
-                              title="引用本条回复"
-                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
-                            >
-                              <Quote className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onSideAsk({
-                                  id: `q_${Date.now()}`,
-                                  text: (t.text || "").slice(0, 1500),
-                                  source: turnSource,
-                                  sender: peer.client,
-                                })
-                              }
-                              title="针对本条发起侧边追问"
-                              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
-                            >
-                              <MessageSquarePlus className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        )}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <article
                         data-quote-source={turnSource}
                         data-quote-sender={peer.client}
+                        onClick={isCollapsed ? () => toggleTurn(nativeTurnId) : undefined}
                         style={{
                           backgroundColor: brand.bubbleBg,
                           borderColor: brand.bubbleBorder,
                         }}
-                        className="rounded-2xl rounded-tl-[6px] border px-4 py-3.5 md:px-5 md:py-4"
+                        className={`ai-msg-card rounded-2xl rounded-tl-[6px] border px-4 py-3.5 transition md:px-5 md:py-4 ${
+                          isCollapsed ? "cursor-pointer hover:border-[var(--border-strong)]" : ""
+                        }`}
                       >
-                        <ThinkingBlock
-                          thought={t.thought}
-                          activities={t.activities}
-                          statusText={t.statusText}
-                          streaming={Boolean(t.streaming)}
-                          hasAnswer={Boolean(t.text && t.text.trim())}
-                        />
-                        {t.text && t.text.trim() ? (
-                          <MarkdownView text={t.text} raw={!mdPreview} onZoomImage={onZoomImage} />
-                        ) : null}
+                        {isCollapsed ? (
+                          <div className="chat-body-text truncate">
+                            {firstSummaryLine(t.text || "", 120)}
+                          </div>
+                        ) : (
+                          <>
+                            <ThinkingBlock
+                              thought={t.thought}
+                              activities={t.activities}
+                              statusText={t.statusText}
+                              streaming={Boolean(t.streaming)}
+                              hasAnswer={Boolean(t.text && t.text.trim())}
+                            />
+                            {t.text && t.text.trim() ? (
+                              <MarkdownView text={t.text} raw={!mdPreview} onZoomImage={onZoomImage} />
+                            ) : null}
+                            {canCollapse && (t.text || "").length > 260 && (
+                              <div className="mt-3 flex justify-end border-t border-[var(--border)]/60 pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleTurn(nativeTurnId)}
+                                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] text-[var(--muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--ink)]"
+                                >
+                                  收起本轮 <ChevronDown className="h-3.5 w-3.5 rotate-180" />
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
                       </article>
                     </div>
                   </div>

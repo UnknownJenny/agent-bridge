@@ -135,3 +135,19 @@ ln -sfn "<PATH_TO_AGENT_BRIDGE>/skills/agent-bridge" ~/.codex/skills/agent-bridg
 ## License
 
 本项目基于 [MIT License](LICENSE) 开源。你可以自由使用、修改、分发和用于商业用途，仅需保留原版权与许可声明。
+
+### Codex 原厂历史操作
+
+原厂 Codex 会话的详情菜单提供「读取原厂轮次」「创建分支」「回退到此轮之前」。
+分叉调用 App Server `thread/fork`，支持按轮次分叉，并禁止自动延续目标任务。
+回退调用 `thread/revert`，必须二次确认；仅改变模型历史，不撤销文件改动。
+运行中或被其他进程占用的会话拒绝操作，旧格式历史的限制由原厂返回，不做本地假回退。
+畅聊室目前仍为「排队追加」，等待当前轮结束后发送，不等同于原厂 `turn/steer`。
+协议回归检查：`node test/native-history.test.mjs`；该检查使用模拟 RPC，不修改真实会话。
+
+历史操作通过 `server/native-history.mjs` 统一分发，界面按能力清单展示按钮。
+Agy 使用原厂 ACP `session/fork` 从末尾创建分支，复用原会话的数据来源，不重放提示词；
+当前适配器尚未开放 Agy 的指定消息位置分叉或原地回退。Codex 和 Agy 共用会话详情中的操作组件。
+
+分支与历史面板打开即加载原厂轮次，分页按轮次 ID 去重。创建分支后自动切换到新会话，
+回退成功后立即重读当前对话。若原厂操作已成功但页面刷新失败，会保留成功提示与分支 ID，避免重复提交。

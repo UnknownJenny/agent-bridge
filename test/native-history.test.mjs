@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+process.env.CODEX_BIN=path.resolve('test/fixtures/native-history-codex.mjs');
+const {codexHistoryRequest}=await import('../server/codex-driver.mjs');
+assert.equal((await codexHistoryRequest('source-test','turns')).nextCursor,'older');
+assert.equal((await codexHistoryRequest('source-test','fork',{beforeTurnId:'turn-2'})).thread.id,'fork-test');
+assert.equal((await codexHistoryRequest('source-test','revert',{beforeTurnId:'turn-2'})).ok,true);
+assert.equal((await codexHistoryRequest('source-test','revert')).ok,false);
+assert.equal((await codexHistoryRequest('source-test','unknown')).ok,false);
+process.env.AUDIT_ACTIVE='1';
+assert.equal((await codexHistoryRequest('source-test','fork')).ok,false);
+console.log('Native history protocol checks passed (6)');
+const { nativeHistoryRequest } = await import('../server/native-history.mjs');
+const agy = {client:'antigravity',sessionId:'test'};
+assert.equal((await nativeHistoryRequest(agy,'capabilities')).capabilities.fork,true);
+assert.equal((await nativeHistoryRequest(agy,'revert',{confirm:true})).ok,false);
+assert.equal((await nativeHistoryRequest(agy,'fork',{beforeTurnId:'turn-2'})).ok,false);
+assert.equal((await nativeHistoryRequest({client:'unknown'},'fork')).ok,false);
+assert.equal((await nativeHistoryRequest({client:'codex'},'revert')).ok,false);
+console.log('Unified capability and unsupported-operation checks passed (5)');
+
+assert.equal((await nativeHistoryRequest({client:'toString'},'fork')).ok,false);
+assert.equal((await nativeHistoryRequest(agy,'toString')).ok,false);
+console.log('Invalid provider/action names rejected (2)');

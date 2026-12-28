@@ -899,3 +899,24 @@ export async function updateAntigravityConversation(conversationId, annotations 
     return { ok: true, syncedNative: false };
   }
 }
+
+/** Branch using native ACP, never copy transcript text into a fresh prompt. */
+export async function forkAntigravitySession({ conversationId, cwd, appDataDir }) {
+  const loc = resolveAntigravitySessionLocation(conversationId);
+  if (!loc || isAntigravityNativeRunning(conversationId)) return { ok: false, error: '原厂会话不存在或仍在运行' };
+  const meta = readNativeDbStatus(conversationId, loc.dir);
+  if (meta.status === 'CASCADE_RUN_STATUS_RUNNING') return { ok: false, error: '请先停止原厂当前轮' };
+  const peer = new AgyAcpPeer({
+    cwd: cwd || meta.cwd || process.cwd(), agyBin: findAgyBinary(),
+    appDataDir: appDataDir || loc.appDataDir, resumeSessionId: conversationId,
+    allowNewFallback: false, inRoom: false,
+  });
+  try {
+    await peer.ensureStarted();
+    if (!peer.initResult?.agentCapabilities?.sessionCapabilities?.fork) return { ok: false, error: '当前 Agy 未声明原厂分叉能力' };
+    const result = await peer.request('session/fork', { sessionId: conversationId, cwd: peer.cwd, mcpServers: [] }, 30000);
+    if (!result.sessionId) return { ok: false, error: '原厂未返回分支会话 ID；请刷新确认状态' };
+    return { ok: true, thread: { id: result.sessionId }, sessionKey: `antigravity:${result.sessionId}` };
+  } catch (err) { return { ok: false, error: err.message || String(err) }; }
+  finally { peer.stop(); }
+}

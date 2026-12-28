@@ -54,6 +54,10 @@ export function Workbench() {
   const [filter, setFilter] = useState<SidebarFilter>("all");
   const [centerView, setCenterView] = useState<CenterView>("chat");
   const [roomTarget, setRoomTarget] = useState<RoomTarget>("both");
+  const [roomTargetsMap, setRoomTargetsMap] = useState<Record<string, RoomTarget>>({});
+  const [peerConfigsMap, setPeerConfigsMap] = useState<
+    Record<string, { model?: string; effort?: string; mode?: string }>
+  >({});
 
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(268);
@@ -70,6 +74,7 @@ export function Workbench() {
   }>({ open: false });
 
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [uiStyle, setUiStyle] = useState<"bridge" | "codex">("bridge");
   const [fontSize, setFontSize] = useState(14.5);
   const [mdPreview, setMdPreview] = useState(true);
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
@@ -128,6 +133,11 @@ export function Workbench() {
         setTheme(t);
         document.documentElement.setAttribute("data-theme", t);
       }
+      const us = localStorage.getItem("agent-bridge:uiStyle");
+      if (us === "codex" || us === "bridge") {
+        setUiStyle(us);
+        document.documentElement.setAttribute("data-ui-style", us);
+      }
       const fs = parseFloat(localStorage.getItem("agent-bridge:fontSize") || "");
       if (fs >= 12 && fs <= 20) {
         setFontSize(fs);
@@ -139,8 +149,53 @@ export function Workbench() {
       if (sw >= 220 && sw <= 480) setSidebarWidth(sw);
       const rw = parseInt(localStorage.getItem("agent-bridge:sideWidth") || "", 10);
       if (rw >= 320 && rw <= 640) setSideWidth(rw);
+      const rtRaw = localStorage.getItem("agent-bridge:roomTargets");
+      if (rtRaw) {
+        const parsed = JSON.parse(rtRaw);
+        if (parsed && typeof parsed === "object") setRoomTargetsMap(parsed);
+      }
+      const pcRaw = localStorage.getItem("agent-bridge:peerConfigs");
+      if (pcRaw) {
+        const parsed = JSON.parse(pcRaw);
+        if (parsed && typeof parsed === "object") setPeerConfigsMap(parsed);
+      }
     } catch {}
   }, []);
+
+  // Sync roomTarget whenever active room changes so each conversation remembers its own target
+  useEffect(() => {
+    if (!selectedRoomId) return;
+    setRoomTarget(roomTargetsMap[selectedRoomId] || "both");
+  }, [selectedRoomId, roomTargetsMap]);
+
+  const handleRoomTargetChange = useCallback(
+    (next: RoomTarget) => {
+      setRoomTarget(next);
+      if (!selectedRoomId) return;
+      setRoomTargetsMap((prev) => {
+        const updated = { ...prev, [selectedRoomId]: next };
+        try {
+          localStorage.setItem("agent-bridge:roomTargets", JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    },
+    [selectedRoomId],
+  );
+
+  const handleUpdatePeerConfig = useCallback(
+    (peerId: string, patch: { model?: string; effort?: string; mode?: string }) => {
+      setPeerConfigsMap((prev) => {
+        const next = { ...prev, [peerId]: { ...(prev[peerId] || {}), ...patch } };
+        try {
+          localStorage.setItem("agent-bridge:peerConfigs", JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      showToast("已保存本会话的模型与档位");
+    },
+    [showToast],
+  );
 
   // Drag-to-resize handler for both Left Sidebar and Right SideThreadPanel
   const startResize = useCallback(
@@ -188,6 +243,19 @@ export function Workbench() {
     try {
       localStorage.setItem("agent-bridge:theme", next);
     } catch {}
+  };
+
+  const setAppUiStyle = (next: "bridge" | "codex") => {
+    setUiStyle(next);
+    document.documentElement.setAttribute("data-ui-style", next);
+    try {
+      localStorage.setItem("agent-bridge:uiStyle", next);
+    } catch {}
+    showToast(
+      next === "codex"
+        ? "已切换为 Codex 原厂视觉风格（无框平铺流 + 紧凑侧边栏）"
+        : "已切回默认卡片视觉风格",
+    );
   };
 
   const changeFontSize = (next: number) => {
@@ -544,6 +612,7 @@ export function Workbench() {
       return;
     }
     if (activePeer) {
+      const peerCfg = peerConfigsMap[activePeer.id] || {};
       try {
         const res = await postJson<{
           compacted?: boolean;
@@ -556,6 +625,9 @@ export function Workbench() {
           images: payload.images,
           mentions: payload.mentions,
           quotes: payload.quotes,
+          ...(peerCfg.model ? { model: peerCfg.model } : {}),
+          ...(peerCfg.effort ? { effort: peerCfg.effort } : {}),
+          ...(peerCfg.mode ? { mode: peerCfg.mode } : {}),
           requireReply: false,
           bypassApproval: true,
         });
@@ -647,7 +719,7 @@ export function Workbench() {
           onSelectPeer={selectPeer}
           onNewModal={(opts) => setNewModal({ open: true, ...opts })}
           onDeleteRoom={handleDeleteRoom}
-          onDeletePeer={(p) => setPendingDeletePeer(p)}
+        onDeletePeer={(p) => setPendingDeletePeer(p)}
           onRenameItem={(itemKey, title) => setRenameTarget({ itemKey, title })}
           onWorkspaceAction={handleWorkspaceAction}
           onOpenHiddenManager={() => setHiddenModalOpen(true)}
@@ -672,6 +744,7 @@ export function Workbench() {
             selectedRoomId={selectedRoomId}
             selectedPeerId={selectedPeerId}
             filter={filter}
+            uiStyle={uiStyle}
             onFilterChange={setFilter}
             onSelectRoom={selectRoom}
             onSelectPeer={selectPeer}
@@ -722,7 +795,7 @@ export function Workbench() {
         }`}
       >
         {/* Ultra-Minimal Single-Row Header */}
-        <header className="flex w-full min-w-0 items-center justify-between gap-3 overflow-hidden border-b border-[var(--border)] px-4 py-3.5 md:px-10">
+        <header className="workbench-header flex w-full min-w-0 items-center justify-between gap-3 overflow-hidden border-b border-[var(--border)] px-4 py-3.5 md:px-10">
           <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
             {/* Mobile Back to Home */}
             <button
@@ -866,6 +939,7 @@ export function Workbench() {
           recentMessages={state?.recentMessages || []}
           peers={peers}
           mdPreview={mdPreview}
+          uiStyle={uiStyle}
           onDecideApproval={async (id, decision, editedText) => {
             await postJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {
               decision,
@@ -878,6 +952,19 @@ export function Workbench() {
           onQuote={handleAddQuote}
           onSideAsk={handleOpenSideAsk}
           onReuseText={(t) => setComposerExternalDraft({ id: Date.now(), text: t })}
+          onRecallRoomMessage={async (msgId, text) => {
+            if (!activeRoom) return;
+            try {
+              await deleteJson(
+                `/api/rooms/${encodeURIComponent(activeRoom.id)}/messages/${encodeURIComponent(msgId)}`,
+              );
+              setComposerExternalDraft({ id: Date.now(), text });
+              await refreshNow();
+              showToast("已撤回未送达的插话并放回输入框");
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : "撤回失败");
+            }
+          }}
           onAskOtherAgent={(targetAgent, quote) => {
             handleAddQuote(quote);
             setComposerExternalDraft({
@@ -912,7 +999,7 @@ export function Workbench() {
               setComposerQuotes((prev) => prev.filter((_, i) => i !== idx))
             }
             onClearQuotes={() => setComposerQuotes([])}
-            onRoomTargetChange={setRoomTarget}
+            onRoomTargetChange={handleRoomTargetChange}
             onModeChange={async (modeId) => {
               await postJson("/api/mode", { modeId });
               refreshNow();
@@ -921,8 +1008,12 @@ export function Workbench() {
               if (!activeRoom) return;
               await postJson(`/api/rooms/${encodeURIComponent(activeRoom.id)}/config`, patch);
               refreshNow();
-              showToast("已更新模型与思考档位");
+              showToast("已保存本畅聊室的模型与档位");
             }}
+            peerConfig={activePeer ? peerConfigsMap[activePeer.id] : undefined}
+            onUpdatePeerConfig={
+              activePeer ? (patch) => handleUpdatePeerConfig(activePeer.id, patch) : undefined
+            }
             onSend={handleSend}
             onCompact={handleCompact}
             onContinueRoom={async () => {
@@ -943,6 +1034,7 @@ export function Workbench() {
               }
             }}
             externalDraft={composerExternalDraft}
+            uiStyle={uiStyle}
           />
         )}
       </main>
@@ -1042,6 +1134,17 @@ export function Workbench() {
         onRenameItem={(itemKey, title) => setRenameTarget({ itemKey, title })}
         onWorkspaceAction={handleWorkspaceAction}
         onDeleteRoom={handleDeleteRoom}
+        onHistoryChanged={async (sessionKey) => {
+          await refreshNow();
+          if (sessionKey && activePeer) {
+            selectPeer(sessionKey, { ...activePeer, id: sessionKey, sessionId: sessionKey.slice(sessionKey.indexOf(":") + 1), title: `${activePeer.title} · 分支`, state: "idle" });
+          } else if (selectedPeerId) {
+            const res = await fetchTranscript(selectedPeerId, turnLimit, loadAllTurns);
+            setTurns(res.turns);
+            setTranscriptMeta({ total: res.total, hasMore: res.hasMore });
+          }
+          setMoreOpen(false);
+        }}
         onDeletePeer={(p) => setPendingDeletePeer(p)}
         onToast={showToast}
       />
@@ -1051,15 +1154,18 @@ export function Workbench() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         theme={theme}
+        uiStyle={uiStyle}
         fontSize={fontSize}
         mdPreview={mdPreview}
         hudDisplayMode={state?.hudDisplayMode || "notch"}
+        defaultWorkspaceDir={state?.defaultWorkspaceDir || "~/.agent-bridge/workspaces"}
         globalRequireApproval={Boolean(state?.globalRequireApproval)}
         modes={modes}
         activeModeId={activeMode.id}
         hiddenProjectCount={(workspacePrefs.hiddenProjects || []).length}
         agyRuntime={state?.acpCapabilities?.agyRuntime || null}
         onToggleTheme={setAppTheme}
+        onChangeUiStyle={setAppUiStyle}
         onChangeFontSize={changeFontSize}
         onToggleMdPreview={toggleMdPreview}
         onChangeHudDisplayMode={async (mode) => {
@@ -1072,6 +1178,11 @@ export function Workbench() {
                 ? "已切换为双弧悬浮球（整球可拖动）"
                 : "已切换为仅菜单栏（随时可按 ⌥⇧B 唤出）",
           );
+        }}
+        onChangeDefaultWorkspaceDir={async (dir) => {
+          await postJson("/api/mode", { defaultWorkspaceDir: dir });
+          await refreshNow();
+          showToast(dir ? `默认工作目录已更新为 ${dir}` : "已恢复默认工作目录 (~/.agent-bridge/workspaces)");
         }}
         onToggleGlobalApproval={async (v) => {
           await postJson("/api/mode", { globalRequireApproval: v });
@@ -1097,6 +1208,7 @@ export function Workbench() {
         initialTab={newModal.tab}
         initialCwd={newModal.cwd}
         initialProjectId={newModal.projectId}
+        defaultWorkspaceDir={state?.defaultWorkspaceDir || "~/.agent-bridge/workspaces"}
         peers={peers}
         modes={modes}
         activeModeId={activeMode.id}
