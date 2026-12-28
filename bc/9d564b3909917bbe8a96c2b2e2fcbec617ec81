@@ -1,0 +1,181 @@
+server/codex-driver.mjs
+  s_e2746c392e8630::t_7a3c72a60a056b 846,859
+  s_e2746c392e8630::t_7a7898f0b665a0 839-845,847-858,860-864
+web/src/components/Sidebar.tsx
+  s_79390fc0be8289::t_8d7808c9af1d96 46,71,91,862-876,883-919,978-1013,1070-1079,1085-1088,1090-1091
+  s_79390fc0be8289::t_0aefaf37de0471 9,89,93-109,637,643-805,1069,1080-1084
+  s_79390fc0be8289::t_2de1a8b262b238 542,544-560
+  s_baf8635eecdc58::t_b05530183a0e96 806
+web/src/components/NativeHistoryActions.tsx
+  s_e2746c392e8630::t_1e789f63cb4ece 1,3-5,8-18,22,24-27,29-31,33,35,39-42,47,50-51,53,56-59
+  s_e2746c392e8630::t_c2333901458f18 36-38
+  s_e2746c392e8630::t_b8d2b9a0f9eb68 2,6-7,19-21,23,28,32,34,43-46,48-49,52,54-55
+web/src/components/Workbench.tsx
+  s_79390fc0be8289::t_5cd5a202c3f92a 1138,1147,1161,1182-1186,1211
+  s_79390fc0be8289::t_52b23a52d357ac 256-257
+  s_79390fc0be8289::t_429873008fbe70 955-957,959-962,964-967
+  s_79390fc0be8289::t_a25eb54961a3cf 1157,1168
+  s_79390fc0be8289::t_88c1c73385e2e4 77,136-140,248-255,258,798,942,1037
+  s_79390fc0be8289::t_68ae821b38d136 57-60,152-161,165-198,615,628-630,722,747,1002,1011,1013-1016
+  s_79390fc0be8289::t_f3d07971bc6b1c 958,963
+  s_79390fc0be8289::t_ebdf7978d7d783 199
+  s_79390fc0be8289::t_5be24a47506057 259-260
+  s_79390fc0be8289::t_d81f9d60237784 1137
+  s_79390fc0be8289::t_8f47ebfa8ec1a5 1139-1141,1144-1146
+web/src/components/MessageStream.tsx
+  s_79390fc0be8289::t_883cd3c19b3a1e 146,447-448
+  s_79390fc0be8289::t_31878616170610 12,688,698,702,705,707,995-1004
+  s_79390fc0be8289::t_51900e895495f4 30,41,116,142,144-145,147-190,449-458,657,917,976,980
+  s_79390fc0be8289::t_da48fbffb1a047 662-664,666-670,692-693,695-696,1007-1014
+  s_e2746c392e8630::t_7a7898f0b665a0 665
+  s_79390fc0be8289::t_c547a42459aa64 48,123,691,694,697
+  s_79390fc0be8289::t_25d9190333a66e 689-690,1046-1048,1050-1058,1066-1071,1080-1084,1086-1135,1137-1139,1141-1143,1148,1153-1155,1157-1185
+web/src/components/Composer.tsx
+  s_79390fc0be8289::t_2040cac5950be5 56-57,131-132,479-484,705-706
+  s_79390fc0be8289::t_deddb0a1e8c607 7,33,68,138,154,1052-1063
+  s_e2746c392e8630::t_7a7898f0b665a0 882,1043
+  s_79390fc0be8289::t_8ea47f096c6b33 933-940
+web/src/components/TurnRail.tsx
+  s_79390fc0be8289::t_0ce993eb85734b 1-84
+web/src/app/layout.tsx
+  s_79390fc0be8289::t_3c5d7463d1293f 2
+README.md
+  s_e2746c392e8630::t_7a3c72a60a056b 138-146
+  s_e2746c392e8630::t_fab2a328ab22cc 147-150
+  s_e2746c392e8630::t_c2333901458f18 151-153
+server/acp-room.mjs
+  s_79390fc0be8289::t_c68819a9752970 1003-1004,1021-1024,1032,1041-1043,1045-1046,1616-1617,1626-1639,1655,1657
+  s_79390fc0be8289::t_04849fc13e2418 1005-1012,1025-1031,1033-1040,1044,1618-1625
+web/src/components/MorePopover.tsx
+  s_e2746c392e8630::t_1e789f63cb4ece 22
+  s_e2746c392e8630::t_442aa8e909332e 36,50,100
+web/src/components/PhrasesModal.tsx
+  s_79390fc0be8289::t_2de65f73efa7f1 1-271
+web/src/components/SettingsModal.tsx
+  s_79390fc0be8289::t_b9ba109dd7b248 33,44,60,71,201-205,207-225
+  s_79390fc0be8289::t_8831a80347c16c 37,48,64,75,83-84,86-89,229,232,314-365
+  s_79390fc0be8289::t_1b029dab47f8b0 206
+  s_79390fc0be8289::t_c749f2d743735d 226-228
+  s_79390fc0be8289::t_2a5afe3cdffd8c 230-231
+  s_79390fc0be8289::t_f0e5d2af4a4c2a 233
+  s_79390fc0be8289::t_b9c27894054f2b 366
+web/src/components/Modals.tsx
+  s_79390fc0be8289::t_1d57c950dd6870 23,48,69-71,75,78,83,117
+test/native-history.test.mjs
+  s_e2746c392e8630::t_fab2a328ab22cc 13-20
+  s_e2746c392e8630::t_c2333901458f18 21-24
+  s_e2746c392e8630::t_7a3c72a60a056b 1-12
+web/src/app/globals.css
+  s_79390fc0be8289::t_72ddb2cd6e39d1 227-281
+  s_79390fc0be8289::t_0379bb75c16c0e 208-213
+test/fixtures/native-history-codex.mjs
+  s_e2746c392e8630::t_7a3c72a60a056b 1-13
+web/package.json
+  s_79390fc0be8289::t_55c9bffddf44f3 12,18-20
+web/src/lib/types.ts
+  s_79390fc0be8289::t_f1813a465f005b 108,171
+  s_79390fc0be8289::t_f05ed8e827e072 275
+server/index.mjs
+  s_79390fc0be8289::t_7e67a87ff3885b 63-86,317-324,531,1285-1293,1314,1870
+  s_e2746c392e8630::t_7a7898f0b665a0 1697-1700,1703-1704,1706-1709,1712,1714-1717
+  s_79390fc0be8289::t_38161aed24801a 1538-1547,1553-1554,1556-1558,1718
+  s_79390fc0be8289::t_100236f1b2fad4 1548-1552,1555
+  s_e2746c392e8630::t_e1360ee173c496 1,1701-1702,1705,1710-1711,1713,1719
+web/src/components/ComposerPopovers.tsx
+  s_79390fc0be8289::t_898d12a03cf714 49-50,69-70,246-251,253-342,344
+web/src/components/MarkdownView.tsx
+  s_79390fc0be8289::t_ddc5d80418b86f 3,6-7,10-26,38-39,51-52
+  s_79390fc0be8289::t_362a8b7ef4a2e8 97
+"Start Agent Bridge.command"
+  s_79390fc0be8289::t_cc74db63a7ef9c 1-107
+server/antigravity-driver.mjs
+  s_e2746c392e8630::t_a8a443da47f029 902-922
+server/native-history.mjs
+  s_e2746c392e8630::t_a2abd2c3d8ac4e 1-22
+web/package-lock.json
+  s_79390fc0be8289::t_25f0075e2e7a16 3,9-10,12,18-20,1190-1195,1348-1356,1439-1450,1486-1567,1595-1607,1621-1637,1720-1735,2191-2209,2533-2576,3098-3109,3203-3246,3265-3280,3576-3589,3646-3659,3674-3683
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "bc9d564b3909917bbe8a96c2b2e2fcbec617ec81",
+  "prompts": {},
+  "sessions": {
+    "s_79390fc0be8289": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "93f2bd1f-437e-4901-b53e-89f1460c7817",
+        "model": "gemini-4-neon-medium"
+      },
+      "human_author": "UnknownJenny <73896205+UnknownJenny@users.noreply.github.com>"
+    },
+    "s_baf8635eecdc58": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bacf-4e21-7930-aaf6-758f60dfcdc5",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "UnknownJenny <73896205+UnknownJenny@users.noreply.github.com>"
+    },
+    "s_e2746c392e8630": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a5c1-f93d-7393-bf7a-082eaffefb5a",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "UnknownJenny <73896205+UnknownJenny@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_0379bb75c16c0e": 62,
+    "t_04849fc13e2418": 68,
+    "t_0aefaf37de0471": 67,
+    "t_0ce993eb85734b": 59,
+    "t_100236f1b2fad4": 68,
+    "t_1b029dab47f8b0": 73,
+    "t_1d57c950dd6870": 63,
+    "t_1e789f63cb4ece": 5,
+    "t_2040cac5950be5": 65,
+    "t_25d9190333a66e": 67,
+    "t_2de1a8b262b238": 68,
+    "t_2de65f73efa7f1": 59,
+    "t_2e5a577a8df039": 4,
+    "t_31878616170610": 69,
+    "t_362a8b7ef4a2e8": 62,
+    "t_38161aed24801a": 66,
+    "t_3c5d7463d1293f": 62,
+    "t_3c5dda637c3a8b": 67,
+    "t_429873008fbe70": 66,
+    "t_51900e895495f4": 59,
+    "t_52b23a52d357ac": 73,
+    "t_55c9bffddf44f3": 62,
+    "t_5cd5a202c3f92a": 63,
+    "t_68ae821b38d136": 65,
+    "t_72ddb2cd6e39d1": 59,
+    "t_7a3c72a60a056b": 5,
+    "t_7a7898f0b665a0": 5,
+    "t_7e67a87ff3885b": 63,
+    "t_8831a80347c16c": 63,
+    "t_883cd3c19b3a1e": 73,
+    "t_88c1c73385e2e4": 59,
+    "t_898d12a03cf714": 65,
+    "t_8d7808c9af1d96": 65,
+    "t_8ea47f096c6b33": 73,
+    "t_a25eb54961a3cf": 64,
+    "t_b9ba109dd7b248": 64,
+    "t_c2333901458f18": 7,
+    "t_c547a42459aa64": 66,
+    "t_c68819a9752970": 66,
+    "t_cc74db63a7ef9c": 63,
+    "t_d7a2aae1f32292": 67,
+    "t_d8f86a30f4d30f": 67,
+    "t_da48fbffb1a047": 68,
+    "t_ddc5d80418b86f": 62,
+    "t_deddb0a1e8c607": 59,
+    "t_f05ed8e827e072": 63,
+    "t_f0ac55f1100f21": 4,
+    "t_f1813a465f005b": 68,
+    "t_f3d07971bc6b1c": 68,
+    "t_fab2a328ab22cc": 6
+  }
+}
