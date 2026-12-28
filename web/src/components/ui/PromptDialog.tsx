@@ -24,6 +24,7 @@ export function PromptDialog({
   const [val, setVal] = useState(initialValue);
   const inputRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
+  const pointerDownOnBackdropRef = useRef(false);
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
 
@@ -46,10 +47,13 @@ export function PromptDialog({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancelRef.current();
+      if (e.key === "Escape" && !e.isComposing) {
+        e.stopPropagation();
+        onCancelRef.current();
+      }
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
   }, [open]);
 
   if (!open) return null;
@@ -63,10 +67,21 @@ export function PromptDialog({
   return (
     <div
       className="fixed inset-0 z-[65] flex items-center justify-center bg-black/35 p-4 backdrop-blur-xs"
-      onClick={onCancel}
+      onMouseDown={(e) => {
+        pointerDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && pointerDownOnBackdropRef.current) {
+          onCancel();
+        }
+        pointerDownOnBackdropRef.current = false;
+      }}
     >
       <div
         className="w-full max-w-[380px] rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 shadow-2xl space-y-4"
+        onMouseDown={() => {
+          pointerDownOnBackdropRef.current = false;
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="text-[16px] font-bold text-[var(--ink)]">{title}</div>
