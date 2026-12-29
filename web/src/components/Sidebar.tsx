@@ -678,9 +678,30 @@ export function Sidebar({
                       }`}
                     >
                       <span className="min-w-0 flex-1 truncate text-[13px]">{r.title}</span>
-                      <span className="max-w-[76px] shrink-0 truncate text-[11px] text-[var(--muted)]">
-                        {relTime(r.updatedAtMs || r.createdAtMs)}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {isRunning && (
+                          <span
+                            title="运行中"
+                            className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-ink)]"
+                          />
+                        )}
+                        {itemPinned && <Pin className="h-3 w-3 shrink-0 text-[var(--muted)]" />}
+                        <span className="text-[11px] tabular-nums text-[var(--muted)] group-hover/row:hidden">
+                          {relTime(r.updatedAtMs || r.createdAtMs)}
+                        </span>
+                        <button
+                          type="button"
+                          title="更多操作"
+                          onClick={(e) => openRoomMenu(e, r)}
+                          className="hidden rounded-full p-0.5 text-[var(--muted)] hover:bg-black/10 group-hover/row:inline-flex"
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="inline-flex items-center -space-x-1 group-hover/row:hidden">
+                          <AgentAvatar agent="antigravity" size="xs" />
+                          <AgentAvatar agent="codex" size="xs" />
+                        </span>
+                      </div>
                     </div>
                   ) : (
                     <div
@@ -750,9 +771,29 @@ export function Sidebar({
                     }`}
                   >
                     <span className="min-w-0 flex-1 truncate text-[13px]">{p.title}</span>
-                    <span className="max-w-[76px] shrink-0 truncate text-[11px] text-[var(--muted)]">
-                      {relTime(p.lastSeenMs)}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isRunning && (
+                        <span
+                          title="运行中"
+                          className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-ink)]"
+                        />
+                      )}
+                      {itemPinned && <Pin className="h-3 w-3 shrink-0 text-[var(--muted)]" />}
+                      <span className="text-[11px] tabular-nums text-[var(--muted)] group-hover/row:hidden">
+                        {relTime(p.lastSeenMs)}
+                      </span>
+                      <button
+                        type="button"
+                        title="更多操作"
+                        onClick={(e) => openPeerMenu(e, p)}
+                        className="hidden rounded-full p-0.5 text-[var(--muted)] hover:bg-black/10 group-hover/row:inline-flex"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="inline-flex group-hover/row:hidden">
+                        <AgentAvatar agent={p.client} size="xs" />
+                      </span>
+                    </div>
                   </div>
                 ) : (
                   <div

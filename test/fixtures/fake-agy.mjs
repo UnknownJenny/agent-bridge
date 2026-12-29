@@ -43,6 +43,8 @@ rl.on("line", async (line) => {
     out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-agy-session", update: { sessionUpdate: "tool_call", title: "reading files", status: "in_progress" } } });
     if (md === "fail") {
       out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-agy-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ agent executor error: model exploded" } } } });
+    } else if (md === "title") {
+      out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-agy-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，已按你的要求分析完成。\n\n[TITLE: 支付对账异常排查]\n[DONE]" } } } });
     } else {
       const flat = prompt.replace(/\s+/g, " ").slice(0, 600);
       out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-agy-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `AGY#${turn} got: ` } } } });

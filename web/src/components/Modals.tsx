@@ -141,7 +141,7 @@ export function NewSessionModal({
     try {
       if (tab === "room") {
         await onCreateRoom({
-          title: title.trim() || "双端畅聊室",
+          title: title.trim(),
           cwd: cwd.trim(),
           firstSpeaker,
           modeId,
@@ -221,11 +221,11 @@ export function NewSessionModal({
         {tab === "room" && (
           <div className="space-y-3">
             <div>
-              <div className="mb-1.5 text-[12px] font-medium text-[var(--muted)]">房间名称</div>
+              <div className="mb-1.5 text-[12px] font-medium text-[var(--muted)]">房间名称（可选）</div>
               <input
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：架构方案 PK"
+                placeholder="留空则按首条对话自动命名…"
                 className="h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 text-[13.5px] text-[var(--ink)] outline-none transition focus:border-[var(--ink)] focus:bg-[var(--bg-surface)]"
               />
             </div>

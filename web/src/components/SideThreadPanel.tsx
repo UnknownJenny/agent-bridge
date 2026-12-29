@@ -5,11 +5,12 @@ import {
   ArrowUp,
   Copy,
   CornerUpLeft,
-  MessageSquarePlus,
+  PanelRight,
+  PictureInPicture2,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
 import type { ModelCatalog, QuoteItem, SideThread } from "@/lib/types";
@@ -100,9 +101,225 @@ export function SideThreadPanel({
   const [sideEffort, setSideEffort] = useState("");
   const [sideMode, setSideMode] = useState("");
   const [cfgOpen, setCfgOpen] = useState(false);
+  const [floating, setFloating] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(true);
+  const [floatRect, setFloatRect] = useState({ x: 0, y: 68, w: 430, h: 620 });
+  const floatElRef = useRef<HTMLDivElement>(null);
+  const floatRectRef = useRef(floatRect);
+  floatRectRef.current = floatRect;
+  const draggedTabRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const cfgRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const sync = () => setIsDesktop(window.innerWidth >= 1024);
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, []);
+
+  // Compute clean right-side default rect (panel ALWAYS defaults docked on the right)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const savedRect = localStorage.getItem("agent-bridge:sideFloatRect");
+      if (savedRect) {
+        const parsed = JSON.parse(savedRect) as Partial<typeof floatRect>;
+        if (
+          typeof parsed.x === "number" &&
+          typeof parsed.y === "number" &&
+          typeof parsed.w === "number" &&
+          typeof parsed.h === "number"
+        ) {
+          const w = Math.max(340, Math.min(parsed.w, window.innerWidth - 32));
+          const h = Math.max(380, Math.min(parsed.h, window.innerHeight - 32));
+          const maxX = Math.max(16, window.innerWidth - w - 16);
+          const maxY = Math.max(16, window.innerHeight - h - 16);
+          setFloatRect({
+            x: Math.max(16, Math.min(parsed.x, maxX)),
+            y: Math.max(16, Math.min(parsed.y, maxY)),
+            w,
+            h,
+          });
+          return;
+        }
+      }
+      const w = Math.min(430, window.innerWidth - 48);
+      const h = Math.min(640, window.innerHeight - 96);
+      setFloatRect({
+        x: Math.max(16, window.innerWidth - w - 24),
+        y: Math.max(20, Math.round((window.innerHeight - h) / 2)),
+        w,
+        h,
+      });
+    } catch {}
+  }, []);
+
+  const persistFloatRect = (rect: { x: number; y: number; w: number; h: number }) => {
+    try {
+      localStorage.setItem("agent-bridge:sideFloatRect", JSON.stringify(rect));
+    } catch {}
+  };
+
+  const toggleFloatingMode = () => {
+    setFloating((prev) => {
+      const next = !prev;
+      if (next && typeof window !== "undefined") {
+        // Ensure right-anchored sane bounds when opening floating
+        const cur = floatRectRef.current;
+        const w = Math.max(340, Math.min(cur.w || 430, window.innerWidth - 32));
+        const h = Math.max(380, Math.min(cur.h || 620, window.innerHeight - 32));
+        const x = cur.x > 0 ? Math.min(cur.x, window.innerWidth - w - 16) : Math.max(16, window.innerWidth - w - 24);
+        const y = Math.max(16, Math.min(cur.y || 68, window.innerHeight - h - 16));
+        setFloatRect({ x, y, w, h });
+      }
+      return next;
+    });
+  };
+
+  // Zero-reflow 120fps GPU translate3d drag via PointerCapture + rAF (works for both floating move & docked detach)
+  const handleTabBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDesktop || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("[data-tab-action]")) return;
+
+    const target = e.currentTarget;
+    let dragBaseX = e.clientX;
+    let dragBaseY = e.clientY;
+    let isFloatingNow = floating;
+    let originX = floatRectRef.current.x;
+    let originY = floatRectRef.current.y;
+    const width = floatRectRef.current.w;
+    const height = floatRectRef.current.h;
+    const maxX = Math.max(12, window.innerWidth - width - 12);
+    const maxY = Math.max(12, window.innerHeight - 56);
+
+    let moved = false;
+    let rafId = 0;
+    let latestX = originX;
+    let latestY = originY;
+
+    // Only capture pointer when already floating (detaching unmounts the docked node, which would trigger pointercancel)
+    if (isFloatingNow) {
+      try {
+        target.setPointerCapture(e.pointerId);
+      } catch {}
+    }
+    draggedTabRef.current = false;
+
+    const applyTransform = () => {
+      rafId = 0;
+      const el = floatElRef.current;
+      if (el) {
+        el.style.transform = `translate3d(${latestX}px, ${latestY}px, 0)`;
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - dragBaseX;
+      const dy = ev.clientY - dragBaseY;
+      if (!moved && Math.hypot(dx, dy) > 6) {
+        moved = true;
+        draggedTabRef.current = true;
+        document.body.style.userSelect = "none";
+        if (!isFloatingNow) {
+          isFloatingNow = true;
+          originX = Math.max(12, Math.min(maxX, ev.clientX - Math.round(width / 2)));
+          originY = Math.max(12, Math.min(maxY, ev.clientY - 22));
+          dragBaseX = ev.clientX;
+          dragBaseY = ev.clientY;
+          latestX = originX;
+          latestY = originY;
+          setFloatRect({ x: Math.round(originX), y: Math.round(originY), w: width, h: height });
+          setFloating(true);
+          return;
+        }
+      }
+      if (!moved || !isFloatingNow) return;
+      latestX = Math.round(Math.max(12, Math.min(maxX, originX + (ev.clientX - dragBaseX))));
+      latestY = Math.round(Math.max(12, Math.min(maxY, originY + (ev.clientY - dragBaseY))));
+      if (!rafId) rafId = requestAnimationFrame(applyTransform);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      document.body.style.userSelect = "";
+      try {
+        if (target.hasPointerCapture(ev.pointerId)) {
+          target.releasePointerCapture(ev.pointerId);
+        }
+      } catch {}
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (moved && isFloatingNow) {
+        const next = { x: latestX, y: latestY, w: width, h: height };
+        setFloatRect(next);
+        persistFloatRect(next);
+        setTimeout(() => {
+          draggedTabRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  // Zero-reflow GPU resize from bottom-right corner
+  const handleCornerResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const { x, y, w: startW, h: startH } = floatRectRef.current;
+    const maxW = Math.max(340, window.innerWidth - x - 12);
+    const maxH = Math.max(380, window.innerHeight - y - 12);
+    let latestW = startW;
+    let latestH = startH;
+    let rafId = 0;
+
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {}
+    document.body.style.userSelect = "none";
+
+    const applySize = () => {
+      rafId = 0;
+      const el = floatElRef.current;
+      if (el) {
+        el.style.width = `${latestW}px`;
+        el.style.height = `${latestH}px`;
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      latestW = Math.round(Math.max(340, Math.min(maxW, startW + (ev.clientX - startX))));
+      latestH = Math.round(Math.max(380, Math.min(maxH, startH + (ev.clientY - startY))));
+      if (!rafId) rafId = requestAnimationFrame(applySize);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      document.body.style.userSelect = "";
+      try {
+        target.releasePointerCapture(ev.pointerId);
+      } catch {}
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      const next = { x, y, w: latestW, h: latestH };
+      setFloatRect(next);
+      persistFloatRect(next);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
 
   const activeThread = useMemo(
     () => (activeThreadId ? threads.find((t) => t.id === activeThreadId) || null : null),
@@ -231,70 +448,137 @@ export function SideThreadPanel({
     return sideCat.efforts;
   })();
 
-  const threadOptions = threads.map((t) => ({
-    value: t.id,
-    label: t.title || "侧边追问",
-    description: `${t.agent === "codex" ? "Codex" : "Antigravity"} · ${t.messages.filter((m) => m.role === "assistant").length} 轮 · ${relTime(t.updatedAtMs)}`,
-    icon: <AgentAvatar agent={t.agent} size="sm" />,
-  }));
+  const handleCloseDraftTab = () => {
+    onClearDraftQuote();
+    setInput("");
+    if (threads.length > 0) {
+      onSelectThread(threads[0].id);
+    } else {
+      onClose();
+    }
+  };
 
   const panelBody = (
     <aside className="flex h-full w-full flex-col bg-[var(--bg-canvas)] text-[var(--ink)]">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <MessageSquarePlus className="h-4 w-4 shrink-0 text-[var(--ink-2)]" />
-          <span className="truncate text-[14px] font-bold text-[var(--ink)]">侧边追问</span>
-          {threads.length > 0 && (
-            <span className="rounded-full bg-[var(--bg-soft)] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--muted)]">
-              {threads.length}
-            </span>
+      {/* Modern Desktop Connected Tab Bar (Arc / Safari / Linear style, entire bar draggable) */}
+      <div
+        onPointerDown={handleTabBarPointerDown}
+        onDoubleClick={(e) => {
+          if (!(e.target as HTMLElement).closest("[data-tab-action]")) toggleFloatingMode();
+        }}
+        title={floating ? "按住标签栏拖动移动窗口，双击贴回右侧" : "按住标签栏向外拖动可移出为浮动窗，双击切换浮动"}
+        className="flex h-[42px] touch-none select-none items-end justify-between gap-1 border-b border-[var(--border)] bg-[var(--bg-sidebar)] px-2 pt-1.5 cursor-grab active:cursor-grabbing"
+      >
+        {/* Scrollable Connected Tabs + Quick '+' */}
+        <div
+          role="tablist"
+          aria-label="侧边追问标签页"
+          className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {threads.map((t) => {
+            const isCur = activeThread?.id === t.id;
+            const isBusy = t.status === "running";
+            return (
+              <div
+                key={t.id}
+                role="tab"
+                aria-selected={isCur}
+                onClick={() => {
+                  if (draggedTabRef.current) return;
+                  onSelectThread(t.id);
+                }}
+                title={`${t.title || "侧边追问"} · ${relTime(t.updatedAtMs)}`}
+                className={`group/tab relative flex h-[34px] max-w-[164px] min-w-[84px] shrink-0 cursor-pointer items-center gap-1.5 pl-2.5 pr-1.5 text-[12px] transition-colors ${
+                  isCur
+                    ? "-mb-px z-10 rounded-t-xl border border-b-0 border-[var(--border)] bg-[var(--bg-canvas)] font-semibold text-[var(--ink)]"
+                    : "mb-0.5 rounded-lg text-[var(--muted)] hover:bg-[var(--bg-soft)]/80 hover:text-[var(--ink)]"
+                }`}
+              >
+                <AgentAvatar agent={t.agent} size="xs" />
+                {isBusy && (
+                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-ink)]" />
+                )}
+                <span className="min-w-0 flex-1 truncate">{t.title || "侧边追问"}</span>
+                <button
+                  type="button"
+                  data-tab-action="close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteThread(t.id);
+                  }}
+                  title="关闭并删除此追问"
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] ${
+                    isCur
+                      ? "opacity-60 hover:opacity-100"
+                      : "opacity-0 group-hover/tab:opacity-70 hover:!opacity-100"
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+
+          {!activeThread && (
+            <div
+              role="tab"
+              aria-selected={true}
+              className="group/tab relative -mb-px z-10 flex h-[34px] min-w-[92px] shrink-0 items-center gap-1.5 rounded-t-xl border border-b-0 border-[var(--border)] bg-[var(--bg-canvas)] pl-2.5 pr-1.5 text-[12px] font-semibold text-[var(--ink)]"
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent-ink)]" />
+              <span className="truncate">新追问</span>
+              <button
+                type="button"
+                data-tab-action="close-draft"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleCloseDraftTab();
+                }}
+                title="关闭新追问标签"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--muted)] opacity-65 transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)] hover:opacity-100"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
           )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
+
           <button
             type="button"
+            data-tab-action="new"
             onClick={onStartNewDraft}
-            title="新建侧边追问"
-            className="flex h-7 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-sidebar)] px-2.5 text-[12px] font-medium text-[var(--ink-2)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink)]"
+            title="新建一个追问 Tab"
+            className="mb-1 ml-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建
           </button>
-          {activeThread && (
-            <button
-              type="button"
-              onClick={() => onDeleteThread(activeThread.id)}
-              title="删除这条侧边追问"
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
+        </div>
+
+        {/* Minimal Right Window Controls */}
+        <div className="mb-1 flex shrink-0 items-center gap-0.5 border-l border-[var(--border)]/80 pl-1.5">
           <button
             type="button"
+            data-tab-action="float"
+            onClick={toggleFloatingMode}
+            title={floating ? "贴回右侧分栏" : "移出为自由浮动窗口"}
+            className="hidden h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)] lg:flex"
+          >
+            {floating ? (
+              <PanelRight className="h-3.5 w-3.5" />
+            ) : (
+              <PictureInPicture2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            data-tab-action="dismiss"
             onClick={onClose}
-            title="收起侧边追问"
-            className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+            title="收起追问面板"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
       </div>
-
-      {/* Saved Side-Threads Switcher (reuses unified Combobox!) */}
-      {threads.length > 0 && (
-        <div className="border-b border-[var(--border)] bg-[var(--bg-sidebar)]/60 px-4 py-2.5">
-          <Combobox
-            value={activeThread ? activeThread.id : ""}
-            onChange={(val) => onSelectThread(val || null)}
-            options={threadOptions}
-            placeholder="新侧边追问（或切换历史追问…）"
-            searchPlaceholder="搜索侧边追问…"
-            emptyText="无匹配的侧边追问"
-          />
-        </div>
-      )}
 
       {/* Body Stream */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
@@ -615,6 +899,36 @@ export function SideThreadPanel({
       </div>
     </aside>
   );
+
+  if (floating && isDesktop) {
+    return (
+      <div
+        ref={floatElRef}
+        style={{
+          position: "fixed",
+          left: 0,
+          top: 0,
+          width: floatRect.w,
+          height: floatRect.h,
+          transform: `translate3d(${floatRect.x}px, ${floatRect.y}px, 0)`,
+          willChange: "transform",
+          contain: "layout style",
+          zIndex: 40,
+        }}
+        className="overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-xl"
+      >
+        {panelBody}
+        {/* Subtle bottom-right resize corner */}
+        <div
+          role="separator"
+          aria-label="拖动调整浮动窗口大小"
+          title="拖动调整窗口大小"
+          onPointerDown={handleCornerResizePointerDown}
+          className="absolute right-0 bottom-0 z-30 h-4 w-4 cursor-nwse-resize"
+        />
+      </div>
+    );
+  }
 
   return (
     <>

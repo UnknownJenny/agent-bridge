@@ -331,6 +331,80 @@ await test("11. interrupted speaker resumes the SAME speaker (and auto-resumes w
   }
 });
 
+await test("12. single-agent queued interjection grants extra turn without const crash and clears queued flag", async () => {
+  const s = await startServer();
+  try {
+    setMode(s, "slow");
+    const { body } = await s.post("/api/rooms", { cwd: os.tmpdir(), firstSpeaker: "antigravity" });
+    const id = body.room.id;
+    // Start a single-agent turn (target = antigravity -> budget starts at 1)
+    await s.post(`/api/rooms/${id}/message`, { text: "single-task-1", target: "antigravity" });
+    await s.waitRoom(id, (x) => x.status === "running", "single running");
+    // Queue a live interjection while running
+    const inj = await s.post(`/api/rooms/${id}/message`, { text: "SINGLE-INTERJECT-99" });
+    assert.equal(inj.body.interjected, true);
+    const queuedMsg = (await s.room(id)).messages.find((m) => m.text === "SINGLE-INTERJECT-99");
+    assert.equal(queuedMsg?.queued, true, "interjection starts as queued=true");
+    // Let turn 1 complete with [DONE]; interjection MUST still run a 2nd turn instead of crashing or dropping!
+    setMode(s, "done");
+    const r = await s.waitRoom(id, (x) => x.status === "completed", "single completed after interjection", 20000);
+    assert.equal(r.error, null, "no runtime error such as Assignment to constant variable");
+    const agyReplies = texts(r, "antigravity");
+    assert.ok(agyReplies.length >= 2, `expected >= 2 agy turns, got ${agyReplies.length}`);
+    assert.match(agyReplies.at(-1), /SINGLE-INTERJECT-99/, "second turn must consume the interjection");
+    const afterMsg = r.messages.find((m) => m.id === queuedMsg.id);
+    assert.equal(afterMsg?.queued, false, "queued flag cleared after delivery");
+    // Delivered message must refuse recall (409)
+    const delDelivered = await s.api(`/api/rooms/${id}/messages/${queuedMsg.id}`, { method: "DELETE" });
+    assert.equal(delDelivered.status, 409, "already delivered message cannot be recalled");
+  } finally {
+    s.stop();
+  }
+});
+
+await test("13. queued interjection can be genuinely recalled before delivery", async () => {
+  const s = await startServer();
+  try {
+    setMode(s, "slow");
+    const { body } = await s.post("/api/rooms", { cwd: os.tmpdir(), firstSpeaker: "antigravity" });
+    const id = body.room.id;
+    await s.post(`/api/rooms/${id}/message`, { text: "slow-turn", target: "antigravity" });
+    await s.waitRoom(id, (x) => x.status === "running", "running");
+    await s.post(`/api/rooms/${id}/message`, { text: "RECALL-ME-PLEASE" });
+    const queuedMsg = (await s.room(id)).messages.find((m) => m.text === "RECALL-ME-PLEASE");
+    assert.equal(queuedMsg?.queued, true);
+    const recalled = await s.api(`/api/rooms/${id}/messages/${queuedMsg.id}`, { method: "DELETE" });
+    assert.equal(recalled.status, 200, "queued interjection recalled cleanly");
+    assert.ok(!(await s.room(id)).messages.some((m) => m.id === queuedMsg.id), "recalled message removed");
+    setMode(s, "done");
+    const r = await s.waitRoom(id, (x) => x.status === "completed", "completed without recalled text", 15000);
+    assert.ok(!texts(r, "antigravity").some((t) => t.includes("RECALL-ME-PLEASE")), "model never saw recalled interjection");
+  } finally {
+    s.stop();
+  }
+});
+
+await test("14. untitled room auto-names on first prompt and refines via agent [TITLE: ...]", async () => {
+  const s = await startServer();
+  try {
+    setMode(s, "title");
+    const { body } = await s.post("/api/rooms", { cwd: os.tmpdir(), title: "", firstSpeaker: "antigravity" });
+    const id = body.room.id;
+    assert.equal(body.room.title, "新畅聊室");
+    assert.equal(body.room.autoTitle, true);
+
+    await s.post(`/api/rooms/${id}/message`, { text: "@Gemini 帮我看下昨晚的支付对账为什么差了 3 笔订单", target: "antigravity" });
+    const r = await s.waitRoom(id, (x) => x.status === "completed", "auto-title completed", 15000);
+    assert.equal(r.title, "支付对账异常排查", "agent [TITLE: ...] updates room title");
+    assert.equal(r.autoTitle, false, "autoTitle locked off after Turn 1");
+    const agyReply = texts(r, "antigravity")[0] || "";
+    assert.ok(!/\[TITLE[:：]/i.test(agyReply), "raw [TITLE: ...] line stripped from visible reply");
+    assert.match(agyReply, /已按你的要求分析完成/);
+  } finally {
+    s.stop();
+  }
+});
+
 const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 process.exit(failed.length ? 1 : 0);

@@ -153,6 +153,42 @@ const ROOM_DIRECTIVE =
   "本畅聊室内不要调用 agent-bridge 的 send_message / get_replies / read_session 工具。" +
   "若任务已完成、双方已达成共识或需要人类拍板，请在回复末尾单独一行写 [DONE]。]";
 
+const AUTO_TITLE_DIRECTIVE =
+  "\n[自动命名：本房间尚未命名，请在回复最末尾单独附一行 [TITLE: 6到16字简短中文主题]（若同时有 [DONE] 则写在 [DONE] 之前或之后均可），系统会自动提取为房间标题并隐藏该行。]";
+
+function deriveFallbackRoomTitle(rawText) {
+  let clean = String(rawText || "")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+    .replace(/^\s*@(?:codex|gemini|agy|antigravity|双端|both|all)\b[\s,，:：]*/i, "")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[，。！？、:：;；\-—·•\s]+/, "");
+  if (!clean) return "";
+  const chars = Array.from(clean);
+  return chars.length > 24 ? `${chars.slice(0, 24).join("")}…` : clean;
+}
+
+function extractAutoTitle(replyText) {
+  const src = String(replyText || "");
+  let title = "";
+  const cleaned = src
+    .replace(/^[ \t]*\[TITLE[：:]\s*([^\r\n\]]+?)\s*\][ \t]*$/gim, (_, raw) => {
+      if (!title) {
+        const t = String(raw || "")
+          .trim()
+          .replace(/^["'「『《【]+|["'」』》】]+$/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (t) title = Array.from(t).slice(0, 32).join("");
+      }
+      return "";
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { title, cleanedText: cleaned };
+}
+
 const id6 = () => crypto.randomBytes(3).toString("hex");
 
 export function findAgyBinary() {
@@ -845,6 +881,10 @@ export class RoomManager {
         let interrupted = room.status === "running";
         let interruptedSpeaker = room.pendingResume?.speaker || null;
         for (const m of room.messages || []) {
+          if (m.queued) {
+            m.queued = false;
+            interrupted = true;
+          }
           if (m.streaming) {
             m.streaming = false;
             m.failed = true;
@@ -965,9 +1005,12 @@ export class RoomManager {
     initialPrompt = "",
   }) {
     const id = `room_${crypto.randomBytes(4).toString("hex")}`;
+    const explicitTitle = String(title || "").trim();
+    const fallbackTitle = deriveFallbackRoomTitle(initialPrompt);
     const room = {
       id,
-      title: title || initialPrompt.slice(0, 40) || `双向畅聊室 (${id.slice(-4)})`,
+      title: explicitTitle || fallbackTitle || "新畅聊室",
+      autoTitle: !explicitTitle,
       cwd,
       project: cwd ? path.basename(cwd) : "未归类项目",
       maxTurns: Math.min(HARD_TURN_CAP, Math.max(1, Number(maxTurns || 30))),
@@ -1119,6 +1162,7 @@ export class RoomManager {
     const clean = String(title || "").trim().slice(0, 100);
     if (!clean) return room;
     room.title = clean;
+    room.autoTitle = false;
     room.updatedAtMs = Date.now();
     this.save(room);
     this.onUpdate?.("room_updated");
@@ -1384,7 +1428,7 @@ export class RoomManager {
       : { target, firstSpeaker: null };
     const effectiveTarget = parsedMention.target;
     const isSingle = (effectiveTarget === "antigravity" || effectiveTarget === "codex") && !chain;
-    const budget = isSingle ? 1 : Math.min(HARD_TURN_CAP, Math.max(1, Number(extraTurns || room.maxTurns || 30)));
+    let budget = isSingle ? 1 : Math.min(HARD_TURN_CAP, Math.max(1, Number(extraTurns || room.maxTurns || 30)));
 
     const rt = this.#runtime(id);
     clearTimeout(rt.idleTimer);
@@ -1392,7 +1436,14 @@ export class RoomManager {
     rt.running = true;
 
     // Interjections typed right as the previous loop ended are not lost.
-    const carried = rt.interjections.splice(0);
+    const carriedRaw = rt.interjections.splice(0);
+    const carriedIds = new Set(
+      carriedRaw.map((x) => (typeof x === "string" ? null : x.id)).filter(Boolean),
+    );
+    for (const m of room.messages || []) {
+      if (m.queued && carriedIds.has(m.id)) m.queued = false;
+    }
+    const carried = carriedRaw.map((x) => (typeof x === "string" ? x : x.text));
     const carriedBlock = carried.length ? `\n\n[人类插话]\n${carried.map((t) => `- ${t}`).join("\n")}` : "";
 
     const cleanQuotes = normalizeQuotes(quotes);
@@ -1408,6 +1459,11 @@ export class RoomManager {
       };
       if (cleanQuotes.length > 0) userMsg.quotes = cleanQuotes;
       room.messages.push(userMsg);
+      // Stage 1 (0ms): instantly give an untitled room a clean excerpt from the first user prompt
+      if (room.autoTitle && (!room.title || room.title === "新畅聊室" || /^双[端向]畅聊室/.test(room.title))) {
+        const instant = deriveFallbackRoomTitle(userText);
+        if (instant) room.title = instant;
+      }
     }
     room.status = "running";
     room.error = null;
@@ -1433,9 +1489,10 @@ export class RoomManager {
     const quotePrefix = formatQuotesForPrompt(cleanQuotes);
     const unseenPrefix = !silentUser ? this.#unseenRecap(room, currentSpeaker, userMsgId) : "";
     const isSlashCmd = /^\s*\/[a-z0-9_-]+(?:\s|$)/i.test(userText || "");
+    const titleDirective = room.autoTitle && room.turnCount === 0 ? AUTO_TITLE_DIRECTIVE : "";
     let pendingInput = isSlashCmd
-      ? `${userText.trim()}${quotePrefix ? `\n\n${quotePrefix.trim()}` : ""}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}`
-      : `${unseenPrefix}${quotePrefix}${userText}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}`;
+      ? `${userText.trim()}${quotePrefix ? `\n\n${quotePrefix.trim()}` : ""}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}${titleDirective}`
+      : `${unseenPrefix}${quotePrefix}${userText}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}${titleDirective}`;
     let draft = null;
 
     try {
@@ -1600,6 +1657,18 @@ export class RoomManager {
           replyText = await peer.prompt(needsRecap ? pendingInput + this.#recap(room) : pendingInput);
           const realAgy = readLatestAgyAcpContextUsage(room.agySessionId);
           if (realAgy && realAgy.used > 0) recordUsage("antigravity", realAgy);
+        }
+
+        // Stage 2: extract agent-refined [TITLE: ...] on Turn 1 and strip tag before showing/handing off
+        if (room.autoTitle && room.turnCount === 0) {
+          const { title: extractedTitle, cleanedText } = extractAutoTitle(replyText);
+          if (extractedTitle) {
+            room.title = extractedTitle;
+          }
+          if (cleanedText) {
+            replyText = cleanedText;
+          }
+          room.autoTitle = false;
         }
 
         draft.text = replyText;
