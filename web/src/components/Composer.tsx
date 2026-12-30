@@ -6,11 +6,13 @@ import {
   AtSign,
   Bookmark,
   ChevronDown,
+  Forward,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
   Paperclip,
+  Play,
   Quote,
   SlidersHorizontal,
   Square,
@@ -52,6 +54,7 @@ interface ComposerProps {
     codexModel?: string;
     codexEffort?: string;
     codexMode?: string;
+    allowAgentMentions?: boolean;
   }) => Promise<void>;
   peerConfig?: { model?: string; effort?: string; mode?: string };
   onUpdatePeerConfig?: (patch: { model?: string; effort?: string; mode?: string }) => void;
@@ -429,20 +432,24 @@ export function Composer({
     room?.status === "running" ||
       (!room && peer?.client === "antigravity" && peer?.state === "running"),
   );
+  const lastCompletedAgent = room
+    ? [...(room.messages || [])]
+        .reverse()
+        .find((m) => (m.sender === "codex" || m.sender === "antigravity") && !m.failed && !m.streaming)
+    : null;
+  const allowRelay = room ? room.allowAgentMentions !== false : true;
   const canContinue = Boolean(
     room &&
       !isRunning &&
-      (room.messages || []).some(
-        (m) => (m.sender === "codex" || m.sender === "antigravity") && !m.failed && !m.streaming,
-      ),
+      (room.needsContinue || (allowRelay && lastCompletedAgent)),
   );
+  const nextRelayTargetName =
+    lastCompletedAgent?.sender === "codex" ? "Antigravity" : "Codex";
 
-  const targetLabel =
-    roomTarget === "antigravity"
-      ? "只对 Agy"
-      : roomTarget === "codex"
-        ? "只对 Codex"
-        : "双端接力";
+  const activeSpeaker: "antigravity" | "codex" =
+    roomTarget === "codex" ? "codex" : "antigravity";
+  const speakerName = activeSpeaker === "codex" ? "Codex" : "Agy";
+  const targetLabel = allowRelay ? speakerName : `仅 ${speakerName}`;
 
   // Effective model / tier / context usage summary
   const agyCat = modelCatalog?.antigravity;
@@ -629,30 +636,66 @@ export function Composer({
             className="absolute bottom-full left-0 z-30 mb-2 w-72 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 shadow-xl space-y-3"
           >
             {room && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-[var(--muted)]">发送对象</div>
-                <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--bg-soft)] p-1">
-                  {(
-                    [
-                      ["both", "双端接力"],
-                      ["antigravity", "只对 Agy"],
-                      ["codex", "只对 Codex"],
-                    ] as [RoomTarget, string][]
-                  ).map(([t, l]) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => onRoomTargetChange(t)}
-                      className={`rounded-lg py-1.5 text-[11.5px] transition ${
-                        roomTarget === t
-                          ? "bg-[var(--charcoal)] font-semibold text-[var(--charcoal-fg)]"
-                          : "text-[var(--ink-2)] hover:text-[var(--ink)]"
-                      }`}
-                    >
-                      {l}
-                    </button>
-                  ))}
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-[var(--muted)]">默认发言方</span>
+                    <span className="text-[10.5px] text-[var(--muted)]">正文 @ 随时覆盖</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-soft)] p-1">
+                    {(
+                      [
+                        ["antigravity", "Antigravity"],
+                        ["codex", "Codex"],
+                      ] as ["antigravity" | "codex", string][]
+                    ).map(([t, l]) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => onRoomTargetChange(t)}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11.5px] transition ${
+                          activeSpeaker === t
+                            ? "bg-[var(--charcoal)] font-semibold text-[var(--charcoal-fg)]"
+                            : "text-[var(--ink-2)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        <AgentAvatar agent={t} size="xs" />
+                        {l}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                {/* Minimalist Auto-Relay Switch */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowRelay}
+                  onClick={() => void onUpdateRoomConfig({ allowAgentMentions: !allowRelay })}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 py-2 text-left transition hover:border-[var(--border-strong)]"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-semibold text-[var(--ink)]">
+                      允许互 @ 自动接力
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] leading-snug text-[var(--muted)]">
+                      {allowRelay
+                        ? "对方正文 @ 队友时自动唤起接力；未 @ 则自然停下"
+                        : "已锁定单端：对方回复绝不会自动唤醒另一方"}
+                    </div>
+                  </div>
+                  <span
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                      allowRelay ? "bg-[var(--charcoal)]" : "bg-[var(--border-strong)]"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                        allowRelay ? "translate-x-[18px]" : "translate-x-[3px]"
+                      }`}
+                    />
+                  </span>
+                </button>
               </div>
             )}
 
@@ -946,8 +989,16 @@ export function Composer({
                   setModelMenuOpen(false);
                   setUsageMenuOpen(false);
                 }}
-                className="inline-flex h-8 min-w-0 max-w-[132px] items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--ink)] transition hover:border-[var(--border-strong)] sm:max-w-none sm:px-3 sm:text-[12px]"
+                title={
+                  room
+                    ? allowRelay
+                      ? "点击切换默认发言方、互 @ 接力开关与协作模式"
+                      : "当前已锁定单端（禁止自动唤醒另一方），点击调整"
+                    : "切换协作模式"
+                }
+                className="inline-flex h-8 min-w-0 max-w-[152px] items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--ink)] transition hover:border-[var(--border-strong)] sm:max-w-none sm:px-3 sm:text-[12px]"
               >
+                {room && <AgentAvatar agent={activeSpeaker} size="xs" />}
                 <span className="truncate whitespace-nowrap">
                   {room ? `${targetLabel} · ${activeMode.name}` : activeMode.name}
                 </span>
@@ -965,7 +1016,7 @@ export function Composer({
                 title="切换模型与思考档位"
                 className="inline-flex h-8 min-w-0 max-w-[140px] items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--ink-2)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink)] sm:max-w-[210px] sm:px-3 sm:text-[12px]"
               >
-                {room && roomTarget !== "both" ? (
+                {room && (roomTarget === "antigravity" || roomTarget === "codex") ? (
                   <AgentAvatar agent={roomTarget} size="xs" />
                 ) : !room && peer ? (
                   <AgentAvatar agent={peer.client} size="xs" />
@@ -998,13 +1049,23 @@ export function Composer({
                 <button
                   type="button"
                   onClick={onContinueRoom}
-                  className={`h-8 shrink-0 whitespace-nowrap rounded-full px-3 text-[11.5px] font-medium transition sm:px-3.5 sm:text-[12px] ${
+                  title={
                     room?.needsContinue
-                      ? "bg-[var(--accent-soft)] font-semibold text-[#161618]"
-                      : "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-2)] hover:text-[var(--ink)]"
+                      ? "继续上次中断或未完成的轮次"
+                      : `将上一条回复转交给 ${nextRelayTargetName} 继续接力`
+                  }
+                  aria-label={room?.needsContinue ? "继续未完成轮次" : `转交给 ${nextRelayTargetName} 接力`}
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition ${
+                    room?.needsContinue
+                      ? "border-[var(--charcoal)] bg-[var(--accent-soft)] text-[#161618] hover:opacity-90"
+                      : "border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]"
                   }`}
                 >
-                  继续接力
+                  {room?.needsContinue ? (
+                    <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+                  ) : (
+                    <Forward className="h-3.5 w-3.5" />
+                  )}
                 </button>
               )}
               {isRunning && (

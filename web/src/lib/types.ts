@@ -106,10 +106,12 @@ export interface RoomMessage {
   activities?: ActivityItem[];
   quotes?: QuoteItem[];
   queued?: boolean;
+  steered?: boolean;
   streaming?: boolean;
   failed?: boolean;
   interrupted?: boolean;
   recovered?: boolean;
+  stopReason?: "done" | "silent" | "paused" | "error";
   createdAtMs?: number;
 }
 
@@ -119,12 +121,16 @@ export interface BridgeRoom {
   cwd: string;
   project?: string;
   status: "idle" | "running" | "paused" | "completed" | "error";
+  waitingHuman?: boolean;
   error?: string | null;
   turnCount: number;
   maxTurns?: number;
   firstSpeaker?: "antigravity" | "codex";
+  allowAgentMentions?: boolean;
   modeName?: string;
   modeInstructions?: string;
+  memory?: string;
+  memoryVersion?: number;
   agyModel?: string;
   agyEffort?: string;
   agyMode?: string;
@@ -266,6 +272,114 @@ export interface QuotaSnapshot {
   updatedAtMs?: number;
 }
 
+export interface PendingElicitation {
+  id: string;
+  scope: "room" | "peer" | string;
+  scopeId: string;
+  title: string;
+  message: string;
+  mode?: string;
+  requestedSchema?: {
+    type?: string;
+    properties?: Record<
+      string,
+      {
+        type?: string;
+        title?: string;
+        description?: string;
+        enum?: string[];
+        enumNames?: string[];
+        oneOf?: { const: string; title?: string }[];
+        items?: { type?: string; enum?: string[]; oneOf?: { const: string; title?: string }[] };
+        default?: unknown;
+      }
+    >;
+    required?: string[];
+  } | null;
+  createdAtMs?: number;
+}
+
+export interface HandoffRecord {
+  targetSessionKey: string;
+  sourcePeerId: string;
+  sourceClient: string;
+  sourceTitle?: string;
+  targetClient: string;
+  targetModel?: string;
+  totalTurns: number;
+  boundaryTurn: number;
+  includedTurns: number[];
+  omittedTurns: number[];
+  byteLength: number;
+  preview?: string;
+  createdAtMs?: number;
+}
+
+export interface GitFileEntry {
+  path: string;
+  oldPath?: string | null;
+  indexStatus: string;
+  worktreeStatus: string;
+  status: "untracked" | "staged" | "modified" | "mixed" | string;
+  staged: boolean;
+  unstaged: boolean;
+  added: number;
+  deleted: number;
+  binary?: boolean;
+}
+
+export interface GitStatusResponse {
+  ok: boolean;
+  isRepo: boolean;
+  repoRoot?: string;
+  branch?: string;
+  files: GitFileEntry[];
+  totals: { added: number; deleted: number; count: number };
+}
+
+export interface GitFileDiffResponse {
+  ok: boolean;
+  path?: string;
+  diff?: string;
+  staged?: boolean;
+  untracked?: boolean;
+  binary?: boolean;
+  tooLarge?: boolean;
+  reason?: string;
+  error?: string;
+}
+
+export interface WorkspaceTreeEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+}
+
+export interface WorkspaceTreeResponse {
+  ok: boolean;
+  root?: string;
+  dir?: string;
+  entries: WorkspaceTreeEntry[];
+  truncated?: boolean;
+  error?: string;
+}
+
+export interface WorkspaceFileResponse {
+  ok: boolean;
+  path?: string;
+  absPath?: string;
+  name?: string;
+  ext?: string;
+  isMarkdown?: boolean;
+  isImage?: boolean;
+  isBinary?: boolean;
+  size?: number;
+  truncated?: boolean;
+  content?: string;
+  error?: string;
+}
+
 export interface BridgeState {
   nowMs?: number;
   activeModeId: string;
@@ -281,6 +395,8 @@ export interface BridgeState {
   modelCatalog?: ModelCatalog;
   quota?: QuotaSnapshot;
   pendingApprovals: BridgeMessage[];
+  pendingElicitations?: PendingElicitation[];
+  handoffs?: Record<string, HandoffRecord>;
   recentMessages: BridgeMessage[];
   acpCapabilities?: {
     agyAvailable: boolean;
@@ -354,6 +470,6 @@ export interface AttachedImage {
   previewUrl: string;
 }
 
-export type RoomTarget = "both" | "antigravity" | "codex";
+export type RoomTarget = "both" | "mention" | "antigravity" | "codex";
 export type CenterView = "chat" | "overview" | "bridge";
 export type SidebarFilter = "all" | "rooms" | "antigravity" | "codex";

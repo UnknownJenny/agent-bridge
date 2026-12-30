@@ -3,12 +3,17 @@ import type {
   BridgePeer,
   BridgeState,
   DoctorReport,
+  GitFileDiffResponse,
+  GitStatusResponse,
+  HandoffRecord,
   KeepAwakeStatus,
   QuotaSnapshot,
   RemoteInfo,
   RoomMessage,
   TranscriptTurn,
   TunnelStatus,
+  WorkspaceFileResponse,
+  WorkspaceTreeResponse,
 } from "./types";
 
 export async function postJson<T = Record<string, unknown>>(
@@ -146,6 +151,111 @@ export async function stopNativeSession(peerId: string): Promise<{ ok: boolean; 
 
 export async function refreshQuota(): Promise<{ ok: boolean; quota: QuotaSnapshot }> {
   return postJson("/api/quota/refresh", {});
+}
+
+export async function respondElicitation(
+  id: string,
+  action: "accept" | "cancel" | "decline",
+  content?: Record<string, unknown>,
+): Promise<{ ok: boolean }> {
+  return postJson(`/api/elicitations/${encodeURIComponent(id)}/respond`, {
+    action,
+    ...(content ? { content } : {}),
+  });
+}
+
+export async function updateRoomMemory(
+  roomId: string,
+  content: string,
+  expectedVersion?: number,
+): Promise<{ ok: boolean }> {
+  return postJson(`/api/rooms/${encodeURIComponent(roomId)}/memory`, {
+    content,
+    ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+  });
+}
+
+export async function handoffSession(
+  sourcePeerId: string,
+  payload: {
+    targetClient: "codex" | "antigravity";
+    note?: string;
+    model?: string;
+    effort?: string;
+    mode?: string;
+    boundaryTurn?: number | null;
+  },
+): Promise<{
+  ok: boolean;
+  sessionKey: string;
+  sessionId: string;
+  targetClient: "codex" | "antigravity";
+  handoff: HandoffRecord;
+}> {
+  return postJson(`/api/sessions/${encodeURIComponent(sourcePeerId)}/handoff`, payload);
+}
+
+export async function fetchHandoffPreview(targetSessionKey: string): Promise<string> {
+  const res = await fetch(
+    `/api/handoffs/${encodeURIComponent(targetSessionKey)}/preview`,
+    { cache: "no-store" },
+  );
+  if (!res.ok) return "";
+  const data = await res.json().catch(() => ({}));
+  return typeof data?.preview === "string" ? data.preview : "";
+}
+
+export async function fetchGitStatus(cwd: string): Promise<GitStatusResponse> {
+  const res = await fetch(`/api/git/status?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchGitDiff(
+  cwd: string,
+  relPath: string,
+  staged = false,
+): Promise<GitFileDiffResponse> {
+  const qs = `cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(relPath)}&staged=${staged ? "1" : "0"}`;
+  const res = await fetch(`/api/git/diff?${qs}`, { cache: "no-store" });
+  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function stageGitFileApi(cwd: string, relPath: string): Promise<GitStatusResponse> {
+  return postJson("/api/git/stage", { cwd, path: relPath });
+}
+
+export async function unstageGitFileApi(cwd: string, relPath: string): Promise<GitStatusResponse> {
+  return postJson("/api/git/unstage", { cwd, path: relPath });
+}
+
+export async function discardGitFileApi(cwd: string, relPath: string): Promise<GitStatusResponse> {
+  return postJson("/api/git/discard", { cwd, path: relPath });
+}
+
+export async function fetchWorkspaceTree(
+  cwd: string,
+  dir = "",
+  showHidden = false,
+): Promise<WorkspaceTreeResponse> {
+  const qs = `cwd=${encodeURIComponent(cwd)}&dir=${encodeURIComponent(dir)}&hidden=${showHidden ? "1" : "0"}`;
+  const res = await fetch(`/api/workspace/tree?${qs}`, { cache: "no-store" });
+  const data = await res.json().catch(() => ({ ok: false, entries: [], error: `HTTP ${res.status}` }));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function fetchWorkspaceFile(
+  cwd: string,
+  relPath: string,
+): Promise<WorkspaceFileResponse> {
+  const qs = `cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(relPath)}`;
+  const res = await fetch(`/api/workspace/file?${qs}`, { cache: "no-store" });
+  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
 }
 
 export async function uploadImageFile(file: File): Promise<{ path: string; previewUrl: string }> {

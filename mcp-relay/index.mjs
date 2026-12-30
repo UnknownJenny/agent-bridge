@@ -180,8 +180,61 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             type: "boolean",
             description: "Whether to ask the recipient to reply via send_message (default true for new messages, false for replies).",
           },
+          mailbox: {
+            type: "boolean",
+            description:
+              "If true, queue the message in the recipient's mailbox when busy and auto-deliver coalesced once idle (non-blocking).",
+          },
+          watch: {
+            type: "boolean",
+            description:
+              "If true, register a one-shot async watch so you are automatically notified once the recipient finishes or needs input.",
+          },
         },
         required: ["text"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "watch_peer",
+      description:
+        "Register a one-shot non-blocking watch on another session. You can finish your current turn immediately; Agent Bridge will notify you once the target finishes or needs user input.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          target: {
+            type: "string",
+            description: "Target peer id (e.g. 'codex:<threadId>' or 'antigravity:<id>').",
+          },
+          timeout_ms: {
+            type: "integer",
+            minimum: 5000,
+            maximum: 21600000,
+            description: "Optional watch timeout in milliseconds (default 29 minutes).",
+          },
+        },
+        required: ["target"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "unwatch_peer",
+      description: "Cancel active watches notifying this session (all or for a specific target/watch_id).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          watch_id: { type: "string", description: "Specific watch ID to remove." },
+          target: { type: "string", description: "Optional target peer id to unwatch." },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "list_watches",
+      description: "List active async watches, queued mailbox items, and recent undeliverable notices for this session.",
+      inputSchema: {
+        type: "object",
+        properties: {},
         additionalProperties: false,
       },
     },
@@ -243,7 +296,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // cross-session tools would double-dispatch and can block for minutes.
   if (
     process.env.AGENT_BRIDGE_IN_ROOM === "1" &&
-    ["send_message", "get_replies", "list_peers", "read_session"].includes(name)
+    [
+      "send_message",
+      "get_replies",
+      "list_peers",
+      "read_session",
+      "watch_peer",
+      "unwatch_peer",
+      "list_watches",
+    ].includes(name)
   ) {
     return {
       isError: true,
@@ -325,6 +386,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     if (name === "send_message") {
+      if (args.mailbox) {
+        const data = await api("/api/mailbox/send", {
+          method: "POST",
+          body: JSON.stringify({
+            from: caller.peerId,
+            to: args.to,
+            text: args.text,
+            watch: Boolean(args.watch),
+          }),
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+        };
+      }
       const data = await api("/api/messages/send", {
         method: "POST",
         body: JSON.stringify({
@@ -334,8 +409,44 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           replyTo: args.reply_to,
           modeId: args.mode_id,
           requireReply: args.require_reply,
+          watch: Boolean(args.watch),
         }),
       });
+      return {
+        content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+      };
+    }
+
+    if (name === "watch_peer") {
+      const data = await api("/api/watches/register", {
+        method: "POST",
+        body: JSON.stringify({
+          targetPeerId: args.target,
+          notifyPeerId: caller.peerId,
+          timeoutMs: args.timeout_ms,
+        }),
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+      };
+    }
+
+    if (name === "unwatch_peer") {
+      const data = await api("/api/watches/unwatch", {
+        method: "POST",
+        body: JSON.stringify({
+          watchId: args.watch_id || null,
+          notifyPeerId: caller.peerId,
+          targetPeerId: args.target || null,
+        }),
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+      };
+    }
+
+    if (name === "list_watches") {
+      const data = await api(`/api/watches?notifyPeerId=${encodeURIComponent(caller.peerId)}`);
       return {
         content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
       };

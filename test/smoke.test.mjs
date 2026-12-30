@@ -142,7 +142,17 @@ async function run() {
     const toolNames = toolsRes.result.tools.map((t) => t.name);
     assert.deepEqual(
       toolNames.sort(),
-      ["get_replies", "list_modes", "list_peers", "read_session", "register_peer", "send_message"],
+      [
+        "get_replies",
+        "list_modes",
+        "list_peers",
+        "list_watches",
+        "read_session",
+        "register_peer",
+        "send_message",
+        "unwatch_peer",
+        "watch_peer",
+      ],
     );
 
     const callRes = await rpc(3, "tools/call", {

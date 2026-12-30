@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, MessageSquarePlus, MoreHorizontal, PanelLeft, X } from "lucide-react";
+import { ChevronLeft, GitBranch, MessageSquarePlus, MoreHorizontal, PanelLeft, X } from "lucide-react";
 import type {
   BridgePeer,
   BridgeState,
@@ -30,6 +30,7 @@ import { MobileHome } from "./MobileHome";
 import { NewSessionModal, RemoteQrModal } from "./Modals";
 import { HiddenProjectsModal } from "./HiddenProjectsModal";
 import { SideThreadPanel } from "./SideThreadPanel";
+import { GitDiffPanel } from "./GitDiffPanel";
 import { FilePreviewModal } from "./FilePreviewModal";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { PromptDialog } from "./ui/PromptDialog";
@@ -98,6 +99,8 @@ export function Workbench() {
     text: string;
   } | null>(null);
   const [sideOpen, setSideOpen] = useState(false);
+  const [gitDiffOpen, setGitDiffOpen] = useState(false);
+  const [gitChangeCount, setGitChangeCount] = useState(0);
   const [activeSideThreadId, setActiveSideThreadId] = useState<string | null>(null);
   const [sideDraftQuote, setSideDraftQuote] = useState<QuoteItem | null>(null);
   const [sideDraftAgent, setSideDraftAgent] = useState<"antigravity" | "codex">("antigravity");
@@ -162,11 +165,17 @@ export function Workbench() {
     } catch {}
   }, []);
 
-  // Sync roomTarget whenever active room changes so each conversation remembers its own target
+  // Sync default speaker whenever active room changes (smoothly migrate legacy "both"/"mention" values)
   useEffect(() => {
     if (!selectedRoomId) return;
-    setRoomTarget(roomTargetsMap[selectedRoomId] || "both");
-  }, [selectedRoomId, roomTargetsMap]);
+    const saved = roomTargetsMap[selectedRoomId];
+    if (saved === "antigravity" || saved === "codex") {
+      setRoomTarget(saved);
+    } else {
+      const r = (state?.rooms || []).find((x) => x.id === selectedRoomId);
+      setRoomTarget(r?.firstSpeaker === "codex" ? "codex" : "antigravity");
+    }
+  }, [selectedRoomId, roomTargetsMap, state?.rooms]);
 
   const handleRoomTargetChange = useCallback(
     (next: RoomTarget) => {
@@ -522,6 +531,7 @@ export function Workbench() {
       } else if (activePeer?.client === "codex" || activePeer?.client === "antigravity") {
         setSideDraftAgent(activePeer.client);
       }
+      setGitDiffOpen(false);
       setSideOpen(true);
     },
     [activePeer?.client],
@@ -532,10 +542,19 @@ export function Workbench() {
       setSideOpen(false);
       return;
     }
+    setGitDiffOpen(false);
     if (!activeSideThreadId && !sideDraftQuote && currentSideThreads.length > 0) {
       setActiveSideThreadId(currentSideThreads[0].id);
     }
     setSideOpen(true);
+  };
+
+  const handleToggleGitDiff = () => {
+    setGitDiffOpen((prev) => {
+      const next = !prev;
+      if (next) setSideOpen(false);
+      return next;
+    });
   };
 
   const handleDeleteRoom = (id: string) => {
@@ -601,9 +620,12 @@ export function Workbench() {
     quotes: QuoteItem[];
   }) => {
     if (activeRoom) {
+      const preferredSpeaker = roomTarget === "codex" ? "codex" : "antigravity";
       await postJson(`/api/rooms/${encodeURIComponent(activeRoom.id)}/message`, {
         text: payload.text,
-        target: roomTarget,
+        target: "mention",
+        preferredSpeaker,
+        allowAgentMentions: activeRoom.allowAgentMentions !== false,
         images: payload.images,
         mentions: payload.mentions,
         quotes: payload.quotes,
@@ -628,6 +650,7 @@ export function Workbench() {
           ...(peerCfg.model ? { model: peerCfg.model } : {}),
           ...(peerCfg.effort ? { effort: peerCfg.effort } : {}),
           ...(peerCfg.mode ? { mode: peerCfg.mode } : {}),
+          steer: activePeer.client === "antigravity",
           requireReply: false,
           bypassApproval: true,
         });
@@ -719,7 +742,7 @@ export function Workbench() {
           onSelectPeer={selectPeer}
           onNewModal={(opts) => setNewModal({ open: true, ...opts })}
           onDeleteRoom={handleDeleteRoom}
-        onDeletePeer={(p) => setPendingDeletePeer(p)}
+          onDeletePeer={(p) => setPendingDeletePeer(p)}
           onRenameItem={(itemKey, title) => setRenameTarget({ itemKey, title })}
           onWorkspaceAction={handleWorkspaceAction}
           onOpenHiddenManager={() => setHiddenModalOpen(true)}
@@ -891,6 +914,32 @@ export function Workbench() {
               </div>
             )}
 
+            {/* Native Git Diff Toggle Button */}
+            {(activeRoom || activePeer) && currentParentCwd && (
+              <button
+                type="button"
+                onClick={handleToggleGitDiff}
+                title="右侧栏变更 Diff 与项目文件预览"
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition ${
+                  gitDiffOpen
+                    ? "bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
+                    : "bg-[var(--bg-soft)] text-[var(--ink-2)] hover:text-[var(--ink)]"
+                }`}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">文件 / Diff</span>
+                {gitChangeCount > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${
+                      gitDiffOpen ? "bg-white/20 text-white" : "bg-[var(--bg-surface)] text-[var(--ink)]"
+                    }`}
+                  >
+                    {gitChangeCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             {/* Side Thread Toggle Button */}
             {(activeRoom || activePeer) && (
               <button
@@ -936,6 +985,13 @@ export function Workbench() {
           turns={turns}
           centerView={centerView}
           pendingApprovals={state?.pendingApprovals || []}
+          pendingElicitations={state?.pendingElicitations || []}
+          activeHandoff={activePeer ? state?.handoffs?.[activePeer.id] || null : null}
+          onJumpToPeer={(peerId) => {
+            const target = peers.find((p) => p.id === peerId);
+            selectPeer(peerId, target);
+          }}
+          onElicitationResolved={() => refreshNow()}
           recentMessages={state?.recentMessages || []}
           peers={peers}
           mdPreview={mdPreview}
@@ -1006,9 +1062,24 @@ export function Workbench() {
             }}
             onUpdateRoomConfig={async (patch) => {
               if (!activeRoom) return;
-              await postJson(`/api/rooms/${encodeURIComponent(activeRoom.id)}/config`, patch);
-              refreshNow();
-              showToast("已保存本畅聊室的模型与档位");
+              const res = await postJson<{ room?: { allowAgentMentions?: boolean } }>(
+                `/api/rooms/${encodeURIComponent(activeRoom.id)}/config`,
+                patch,
+              );
+              await refreshNow();
+              if (typeof patch.allowAgentMentions === "boolean") {
+                if (typeof res?.room?.allowAgentMentions !== "boolean") {
+                  showToast("后端仍为旧进程，请先运行 npm run server:restart 后刷新");
+                } else {
+                  showToast(
+                    patch.allowAgentMentions
+                      ? "已开启互 @ 自动接力"
+                      : "已锁定单端：对方回复不会自动唤醒另一方",
+                  );
+                }
+              } else {
+                showToast("已保存本畅聊室的模型与档位");
+              }
             }}
             peerConfig={activePeer ? peerConfigsMap[activePeer.id] : undefined}
             onUpdatePeerConfig={
@@ -1038,6 +1109,26 @@ export function Workbench() {
           />
         )}
       </main>
+
+      {/* Native Git Diff Review Panel */}
+      {(activeRoom || activePeer) && (
+        <GitDiffPanel
+          open={gitDiffOpen}
+          cwd={currentParentCwd}
+          desktopWidth={sideWidth}
+          resizing={draggingEdge === "right"}
+          onStartResize={(clientX) => startResize("right", clientX)}
+          onResetWidth={() => {
+            setSideWidth(410);
+            try {
+              localStorage.setItem("agent-bridge:sideWidth", "410");
+            } catch {}
+          }}
+          onClose={() => setGitDiffOpen(false)}
+          onToast={showToast}
+          onCountChange={setGitChangeCount}
+        />
+      )}
 
       {/* Side Thread Docked Split Panel / Slide-Over Drawer (形态 A) */}
       {(activeRoom || activePeer) && (
@@ -1142,6 +1233,21 @@ export function Workbench() {
             const res = await fetchTranscript(selectedPeerId, turnLimit, loadAllTurns);
             setTurns(res.turns);
             setTranscriptMeta({ total: res.total, hasMore: res.hasMore });
+          }
+          setMoreOpen(false);
+        }}
+        onHandoffCreated={async (sessionKey, targetClient) => {
+          await refreshNow();
+          if (sessionKey) {
+            selectPeer(sessionKey, {
+              id: sessionKey,
+              client: targetClient,
+              sessionId: sessionKey.slice(sessionKey.indexOf(":") + 1),
+              title: `${activePeer?.title || "交接会话"} · 交接`,
+              cwd: activePeer?.cwd || "",
+              project: activePeer?.project || "",
+              state: "active",
+            });
           }
           setMoreOpen(false);
         }}

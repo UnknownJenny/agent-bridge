@@ -1,4 +1,8 @@
 import { nativeHistoryRequest } from "./native-history.mjs";
+import { HandoffStore } from "./handoff.mjs";
+import { WatchMailboxManager } from "./watch-mailbox.mjs";
+import { getDriver, listDrivers } from "./drivers/index.mjs";
+import { handleExtensionRoutes } from "./routes/extensions.mjs";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -360,6 +364,25 @@ function rewriteMessagesJournal() {
 loadPersistedState();
 
 const pendingPermissionResolvers = new Map(); // msgId -> resolve(boolean)
+const pendingElicitations = new Map(); // id -> { record, resolve }
+
+const handleAcpElicitationRequest = async ({ scope, scopeId, title, params }) => {
+  const id = makeId("elicit");
+  const record = {
+    id,
+    scope: scope || "room",
+    scopeId: scopeId || "",
+    title: title || "交互提问",
+    message: String(params?.message || params?.title || "请选择或填写以继续"),
+    mode: params?.mode || "form",
+    requestedSchema: params?.requestedSchema || null,
+    createdAtMs: nowMs(),
+  };
+  return await new Promise((resolve) => {
+    pendingElicitations.set(id, { record, resolve });
+    emitUpdate("elicitation_requested");
+  });
+};
 
 const handleAcpPermissionRequest = async ({ room, params }) => {
   if (!configState.globalRequireApproval) return true;
@@ -397,12 +420,75 @@ const roomManager = new RoomManager({
   dataDir: DATA_DIR,
   onUpdate: (reason) => emitUpdate(reason),
   onPermissionRequest: handleAcpPermissionRequest,
+  onElicitationRequest: handleAcpElicitationRequest,
 });
 
 const sideThreadManager = new SideThreadManager({
   dataDir: DATA_DIR,
   onUpdate: (reason) => emitUpdate(reason),
   onPermissionRequest: handleAcpPermissionRequest,
+});
+
+const handoffStore = new HandoffStore(DATA_DIR);
+
+const watchMailboxManager = new WatchMailboxManager({
+  dataDir: DATA_DIR,
+  inspectPeer: async (peerId) => {
+    const resolved = resolveTargetPeer(peerId);
+    if (!resolved) return { state: "notFound", title: peerId };
+    // Check pending elicitations targeting this peer first (`needsInput`)
+    const pendingQ = Array.from(pendingElicitations.values())
+      .map((e) => e.record)
+      .filter((r) => r.scope === "peer" && r.scopeId === resolved.id);
+    if (pendingQ.length > 0) {
+      return { state: "needsInput", title: resolved.title, pendingQuestions: pendingQ };
+    }
+    if (resolved.client === "antigravity" && isAntigravityNativeRunning(resolved.sessionId)) {
+      return { state: "running", title: resolved.title };
+    }
+    if (resolved.state === "running" || resolved.state === "typing") {
+      return { state: "running", title: resolved.title };
+    }
+    return { state: "idle", title: resolved.title };
+  },
+  deliverToPeer: async (peerId, text, { fromPeerId } = {}) => {
+    const resolved = resolveTargetPeer(peerId);
+    if (!resolved) return { ok: false, error: `Peer not found: ${peerId}` };
+    const mode = getMode(configState.activeModeId);
+    const id = makeId("msg");
+    const artifactsDir = path.join(ARTIFACTS_ROOT, id);
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    const msg = {
+      id,
+      fromPeerId: fromPeerId || "system:watch-mailbox",
+      toPeerId: resolved.id,
+      text,
+      images: [],
+      replyTo: null,
+      modeId: mode.id,
+      modeName: mode.name,
+      requireReply: false,
+      turn: 1,
+      artifactsDir,
+      createdAtMs: nowMs(),
+      status: "accepted",
+      approvalReason: null,
+      delivery: null,
+    };
+    messages.push(msg);
+    await deliverMessage(msg);
+    if (msg.status === "delivery_conflict") {
+      return { ok: false, busy: true, notStarted: true, error: msg.delivery?.reason || "THREAD_BUSY" };
+    }
+    if (msg.status === "uncertain") {
+      return { ok: false, uncertain: true, error: msg.delivery?.reason || "delivery_uncertain" };
+    }
+    if (msg.delivery?.delivered === false) {
+      return { ok: false, notStarted: true, error: msg.delivery?.reason || "delivery_failed" };
+    }
+    return { ok: true, msgId: msg.id };
+  },
+  onUpdate: (reason) => emitUpdate(reason),
 });
 
 const tunnelManager = new TunnelManager({
@@ -468,12 +554,12 @@ function listAllPeers() {
   if (Date.now() - peersCache.at < 3000) return peersCache.value;
   const map = new Map();
   const excludeThreadIds = collectManagedCodexThreadIds();
-  // 1. Add discovered Codex threads & Antigravity conversations (expanded to 80 each, filtering internal exec/subagent noise)
-  for (const p of discoverCodexThreads(80, { excludeThreadIds })) {
-    map.set(p.id, p);
-  }
-  for (const p of discoverAntigravitySessions(80)) {
-    map.set(p.id, p);
+  // 1. Discover sessions uniformly via registered Harness drivers (zero client if/else!)
+  for (const driver of listDrivers()) {
+    if (typeof driver.discover !== "function") continue;
+    for (const p of driver.discover(80, { excludeThreadIds })) {
+      map.set(p.id, p);
+    }
   }
   // 2. Overlay explicitly registered / active peers
   for (const [id, peer] of registeredPeers.entries()) {
@@ -508,12 +594,23 @@ function buildStateSnapshot() {
   const pendingApprovals = messages
     .filter((m) => m.status === "pending_approval")
     .reverse();
+  const pendingElicitRoomIds = new Set(
+    Array.from(pendingElicitations.values())
+      .filter((e) => e.record?.scope === "room")
+      .map((e) => e.record.scopeId),
+  );
+  const pendingApprovalRoomIds = new Set(
+    pendingApprovals
+      .filter((m) => m.kind === "acp_permission" && typeof m.fromPeerId === "string" && m.fromPeerId.startsWith("antigravity:"))
+      .map((m) => m.fromPeerId.slice("antigravity:".length)),
+  );
   // Cap per-room payload so the 4s state push stays small even for very long rooms.
   const rooms = roomManager.listRooms().map((r) => {
     const archivePath = path.join(DATA_DIR, "rooms", `${r.id}.json`);
+    const waitingHuman = pendingElicitRoomIds.has(r.id) || pendingApprovalRoomIds.has(r.id);
     return r.messages.length > 80
-      ? { ...r, archivePath, messages: r.messages.slice(-80), truncated: r.messages.length - 80 }
-      : { ...r, archivePath };
+      ? { ...r, archivePath, waitingHuman, messages: r.messages.slice(-80), truncated: r.messages.length - 80 }
+      : { ...r, archivePath, waitingHuman };
   });
 
   const sideThreads = sideThreadManager.listThreads().slice(0, 40).map((t) => ({
@@ -541,6 +638,9 @@ function buildStateSnapshot() {
     }),
     acpCapabilities: roomManager.capabilities(),
     pendingApprovals,
+    pendingElicitations: Array.from(pendingElicitations.values()).map((e) => e.record),
+    handoffs: handoffStore.all(),
+    watchMailbox: watchMailboxManager.listSnapshot(),
     recentMessages,
     artifactsRoot: ARTIFACTS_ROOT,
   };
@@ -656,10 +756,11 @@ function resolveTargetPeer(to) {
 function readPeerTranscript(peerIdOrQuery, maxTurns = 40, { withMeta = false } = {}) {
   const peer = resolveTargetPeer(peerIdOrQuery);
   if (!peer) return withMeta ? { peer: null, turns: [], total: 0, hasMore: false } : { peer: null, turns: [] };
-  const result =
-    peer.client === "codex"
-      ? readCodexTranscript(peer.sessionId, maxTurns, 20000, { withMeta })
-      : readAntigravityTranscript(peer.sessionId, maxTurns, 20000, { withMeta });
+  const driver = getDriver(peer.client);
+  if (!driver?.readTranscript) {
+    return withMeta ? { peer, turns: [], total: 0, hasMore: false } : { peer, turns: [] };
+  }
+  const result = driver.readTranscript(peer.sessionId, maxTurns, 20000, { withMeta });
   if (withMeta) {
     return { peer, turns: result.turns, total: result.total, hasMore: result.hasMore };
   }
@@ -700,122 +801,76 @@ async function deliverMessage(msg) {
   const envelope = formatEnvelope(msg, mode);
   msg.renderedText = envelope;
 
-  const target = resolveTargetPeer(msg.toPeerId);
-  const targetClient =
-    target?.client ||
-    (msg.toPeerId.startsWith("codex:") ? "codex" : "antigravity");
-  const targetSessionId =
-    target?.sessionId ||
-    (msg.toPeerId.includes(":") ? msg.toPeerId.split(":")[1] : msg.toPeerId);
-
-  if (targetClient === "codex" && targetSessionId && targetSessionId !== "codex") {
-    msg.status = "delivering";
-    emitUpdate("delivering");
-
-    const res = await enqueueCodexMessage({
-      threadId: targetSessionId,
-      messageId: msg.id,
-      text: envelope,
-      images: Array.isArray(msg.images) ? msg.images : [],
-    });
-
-    msg.delivery = res;
-    if (res.delivered === true) {
-      msg.status = "queued_in_codex";
-      wakeCodexDesktopThread(targetSessionId);
-    } else if (res.delivered === null) {
-      msg.status = "uncertain";
-    } else {
-      msg.status = "mailbox_only";
-    }
-  } else if (msg.toPeerId === "user:workbench" || msg.toPeerId === "user:hud") {
+  if (msg.toPeerId === "user:workbench" || msg.toPeerId === "user:hud") {
     msg.status = "replied_to_workbench";
     msg.delivery = {
       delivered: true,
       method: "workbench",
       reason: "Reply received and displayed in Agent Bridge Workbench.",
     };
-  } else if (
-    targetClient === "antigravity" &&
-    targetSessionId &&
-    targetSessionId !== "antigravity" &&
-    findAgyBinary() &&
-    resolveAntigravitySessionLocation(targetSessionId)
-  ) {
-    const loc = resolveAntigravitySessionLocation(targetSessionId);
-    const isHumanDirect =
-      msg.fromPeerId === "user:workbench" || msg.fromPeerId === "user:hud";
-    // Keep native Antigravity transcript clean when human chats directly from Workbench
-    const promptText = isHumanDirect ? msg.text : envelope;
-    if (isAntigravityNativeRunning(targetSessionId)) {
-      msg.status = "delivery_conflict";
-      msg.delivery = {
-        delivered: false,
-        method: "agy-acp-resume",
-        reason: "该原生 Antigravity 对话正在回复中，请等本轮结束或先停止后再发送。",
-      };
-    } else {
-      msg.status = "delivering";
-      msg.delivery = {
-        delivered: true,
-        method: "agy-acp-resume",
-        appDataDir: loc.appDataDir,
-        source: loc.source,
-        reason: `已通过 agy acp 挂接原厂会话（${loc.source === "cli" ? "CLI" : "Desktop"}），正在流式回复并同步回原厂。`,
-      };
-      peersCache = { at: 0, value: [] };
-      emitUpdate("delivering");
+  } else {
+    const target = resolveTargetPeer(msg.toPeerId);
+    const prefix = msg.toPeerId.includes(":") ? msg.toPeerId.split(":")[0] : "";
+    const targetClient = target?.client || prefix || "antigravity";
+    const targetSessionId =
+      target?.sessionId ||
+      (msg.toPeerId.includes(":") ? msg.toPeerId.slice(msg.toPeerId.indexOf(":") + 1) : msg.toPeerId);
+    const driver = getDriver(targetClient);
 
-      void sendAntigravityNativeMessage({
-        conversationId: targetSessionId,
-        text: promptText,
-        cwd: target?.cwd || "",
-        appDataDir: target?.appDataDir || loc.appDataDir,
-        model: msg.model || "",
-        effort: msg.effort || "",
-        mode: msg.mode || "",
-        quotes: Array.isArray(msg.quotes) ? msg.quotes : [],
+    let outcome = null;
+    if (driver?.deliverNative) {
+      msg.status = "delivering";
+      emitUpdate("delivering");
+      outcome = await driver.deliverNative({
+        msg,
+        envelope,
+        target,
+        targetSessionId,
         onStream: () => {
           peersCache = { at: 0, value: [] };
           emitUpdate("room_stream");
         },
         onPermission: (params, ctx) =>
-          handleAcpPermissionRequest(
-            {
-              id: `native:${ctx.conversationId}`,
-              title: target?.title || `Antigravity (${ctx.conversationId.slice(0, 8)})`,
+          handleAcpPermissionRequest({
+            room: {
+              id: `native:${ctx?.conversationId || targetSessionId}`,
+              title: target?.title || `${driver.label} (${String(targetSessionId).slice(0, 8)})`,
               cwd: target?.cwd || process.cwd(),
               turnCount: 0,
             },
             params,
-          ),
-        onDone: (res) => {
-          msg.status = res.ok ? "delivered_to_agy" : "delivery_failed";
-          msg.delivery = {
-            delivered: Boolean(res.ok),
-            method: "agy-acp-resume",
-            appDataDir: loc.appDataDir,
-            source: loc.source,
-            reason: res.ok
-              ? "已通过 agy acp 注入原厂会话并同步保存。"
-              : res.error || "原生 Antigravity 注入失败",
-          };
+          }),
+        onElicitation: (params, ctx) =>
+          handleAcpElicitationRequest({
+            scope: "peer",
+            scopeId: `${targetClient}:${ctx?.conversationId || targetSessionId}`,
+            title: target?.title || `${driver.label} (${String(targetSessionId).slice(0, 8)})`,
+            params,
+          }),
+        onAsyncDone: (res) => {
+          msg.status = res.status;
+          msg.delivery = res.delivery;
           msg.deliveredAtMs = nowMs();
           peersCache = { at: 0, value: [] };
           rewriteMessagesJournal();
           emitUpdate(res.ok ? "delivered" : "delivery_failed");
+          watchMailboxManager.nudge(`${targetClient}:${targetSessionId}`).catch(() => {});
         },
       });
     }
-  } else {
-    // Antigravity fallback (when agy CLI unavailable or non-native peer) or unregistered peer
-    msg.status = "waiting_pickup";
-    msg.delivery = {
-      delivered: true,
-      method: "mailbox-pickup",
-      reason:
-        "Stored in Agent Bridge mailbox; recipient reads via get_replies.",
-    };
+
+    if (outcome) {
+      msg.status = outcome.status;
+      msg.delivery = outcome.delivery;
+      peersCache = { at: 0, value: [] };
+    } else {
+      msg.status = "waiting_pickup";
+      msg.delivery = {
+        delivered: true,
+        method: "mailbox-pickup",
+        reason: "Stored in Agent Bridge mailbox; recipient reads via get_replies.",
+      };
+    }
   }
 
   msg.deliveredAtMs = nowMs();
@@ -1346,10 +1401,21 @@ const server = http.createServer(async (req, res) => {
           ? `${rawText || "请查看附带的图片"}\n\n${images.map((p) => `![attached](${p})`).join("\n")}`
           : rawText) + mentionContext;
 
-      // If room is currently running, queue as a live interjection for the very next turn!
+      // If room is currently running, trigger mid-turn ACP steer when explicitly requested (`steer: true` or `@!` prefix),
+      // otherwise queue as a recallable live interjection for the very next turn!
       if (existing.status === "running") {
-        roomManager.interject(roomId, text, { quotes });
-        sendJson(res, 200, { ok: true, interjected: true, room: roomManager.getRoom(roomId) });
+        const wantSteer = body.steer === true || /^@!/.test(rawText);
+        const cleanSteerText = /^@!/.test(rawText) ? text.replace(/^@!\s*/, "") : text;
+        const interjectRes = await roomManager.interject(roomId, cleanSteerText, {
+          quotes,
+          steer: wantSteer,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          interjected: true,
+          steered: Boolean(interjectRes?.steered),
+          room: roomManager.getRoom(roomId),
+        });
         return;
       }
       // Otherwise start/resume conversation asynchronously while SSE streams chunks live
@@ -1360,6 +1426,9 @@ const server = http.createServer(async (req, res) => {
         .startConversation(roomId, text, {
           extraTurns: body.maxTurns,
           target: body.target || "both",
+          preferredSpeaker: body.preferredSpeaker || null,
+          allowAgentMentions:
+            typeof body.allowAgentMentions === "boolean" ? body.allowAgentMentions : null,
           quotes,
         })
         .catch(() => {});
@@ -1417,6 +1486,27 @@ const server = http.createServer(async (req, res) => {
       res.end(md);
       return;
     }
+
+    // Modular extension routes (room memory, elicitations, handoff + preview, watch/mailbox, git diff)
+    const handledExtension = await handleExtensionRoutes(req, res, url, {
+      readJsonBody,
+      sendJson,
+      roomManager,
+      handoffStore,
+      watchMailboxManager,
+      pendingElicitations,
+      resolveTargetPeer,
+      readPeerTranscript,
+      resolveSessionCwd,
+      expandHomePath,
+      handleAcpPermissionRequest,
+      handleAcpElicitationRequest,
+      invalidatePeersCache: () => {
+        peersCache = { at: 0, value: [] };
+      },
+      emitUpdate,
+    });
+    if (handledExtension) return;
 
     const roomDeleteMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)$/);
     if (req.method === "DELETE" && roomDeleteMatch) {
@@ -2299,58 +2389,44 @@ const server = http.createServer(async (req, res) => {
         toPeerId = resolvedTarget.id;
       }
 
-      // Intercept native /compact slash command for Codex and Antigravity native sessions
-      if (toPeerId.startsWith("codex:") && /^\/compact(?:\s+.*)?$/i.test(text)) {
-        const threadId = toPeerId.slice("codex:".length);
-        const result = await compactCodexThread(threadId, {
-          cwd: resolvedTarget?.cwd || process.cwd(),
-        });
-        if (!result.ok) {
-          sendJson(res, 400, { error: result.error || "Codex 上下文压缩失败" });
-          return;
-        }
-        peersCache = { at: 0, value: [] };
-        broadcast("state", buildStateSnapshot());
-        sendJson(res, 200, {
-          ok: true,
-          compacted: true,
-          message: "Codex 上下文已压缩",
-          usage: result.usage || null,
-        });
-        return;
-      }
-      if (toPeerId.startsWith("antigravity:") && /^\/compact(?:\s+.*)?$/i.test(text)) {
-        const conversationId = toPeerId.slice("antigravity:".length);
-        const note = text.replace(/^\/compact\s*/i, "").trim();
-        const result = await compactAntigravityNativeSession({
-          conversationId,
-          cwd: resolvedTarget?.cwd || "",
-          appDataDir: resolvedTarget?.appDataDir || "",
-          note,
-          onStream: () => {
-            peersCache = { at: 0, value: [] };
-            emitUpdate("room_stream");
-          },
-          onDone: () => {
-            peersCache = { at: 0, value: [] };
-            emitUpdate("agy_compacted");
-          },
-        });
-        if (!result.ok) {
-          sendJson(res, result.conflict ? 409 : 400, {
-            error: result.error || "Antigravity 原厂上下文压缩失败",
+      // Intercept native /compact slash command uniformly via DriverRegistry
+      if (toPeerId.includes(":") && /^\/compact(?:\s+.*)?$/i.test(text)) {
+        const [clientId, sessionId] = [
+          toPeerId.slice(0, toPeerId.indexOf(":")),
+          toPeerId.slice(toPeerId.indexOf(":") + 1),
+        ];
+        const driver = getDriver(clientId);
+        if (driver?.compact) {
+          const note = text.replace(/^\/compact\s*/i, "").trim();
+          const result = await driver.compact(sessionId, {
+            cwd: resolvedTarget?.cwd || process.cwd(),
+            appDataDir: resolvedTarget?.appDataDir || "",
+            note,
+            onStream: () => {
+              peersCache = { at: 0, value: [] };
+              emitUpdate("room_stream");
+            },
+            onDone: () => {
+              peersCache = { at: 0, value: [] };
+              emitUpdate("session_compacted");
+            },
+          });
+          if (!result?.ok) {
+            sendJson(res, result?.conflict ? 409 : 400, {
+              error: result?.error || `${driver.label} 上下文压缩失败`,
+            });
+            return;
+          }
+          peersCache = { at: 0, value: [] };
+          broadcast("state", buildStateSnapshot());
+          sendJson(res, 200, {
+            ok: true,
+            compacted: true,
+            message: `${driver.label} 上下文已压缩`,
+            usage: result.usage || null,
           });
           return;
         }
-        peersCache = { at: 0, value: [] };
-        broadcast("state", buildStateSnapshot());
-        sendJson(res, 200, {
-          ok: true,
-          compacted: true,
-          message: "Antigravity 原厂上下文已压缩",
-          usage: result.usage || null,
-        });
-        return;
       }
 
       const mode = getMode(body.modeId || configState.activeModeId);
@@ -2390,6 +2466,7 @@ const server = http.createServer(async (req, res) => {
         model: typeof body.model === "string" ? body.model.trim() : "",
         effort: typeof body.effort === "string" ? body.effort.trim() : "",
         mode: typeof body.mode === "string" ? body.mode.trim() : "",
+        steer: Boolean(body.steer),
         replyTo,
         modeId: mode.id,
         modeName: mode.name,
@@ -2439,7 +2516,21 @@ const server = http.createServer(async (req, res) => {
         });
         return;
       }
+      let watchInfo = null;
+      if (body.watch === true && fromPeerId && fromPeerId !== msg.toPeerId) {
+        try {
+          watchInfo = await watchMailboxManager.registerWatch({
+            targetPeerId: msg.toPeerId,
+            notifyPeerId: fromPeerId,
+            timeoutMs: body.watchTimeoutMs,
+            allowIdleRegister: true,
+          });
+        } catch (err) {
+          watchInfo = { ok: false, state: "notRegistered", error: err?.message || String(err) };
+        }
+      }
       sendJson(res, 200, {
+        ...(watchInfo ? { watch: watchInfo } : {}),
         ok: true,
         id: msg.id,
         to: msg.toPeerId,
@@ -2668,14 +2759,17 @@ function gracefulExit() {
     tunnelManager.stop();
   } catch {}
   try {
+    watchMailboxManager.shutdown();
+  } catch {}
+  try {
     roomManager.shutdown();
   } catch {}
   try {
     sideThreadManager.shutdown();
   } catch {}
-  try {
-    shutdownAntigravityNativePeers();
-  } catch {}
+  for (const driver of listDrivers()) {
+    try { driver.shutdown?.(); } catch {}
+  }
   process.exit(0);
 }
 process.on("SIGTERM", gracefulExit);

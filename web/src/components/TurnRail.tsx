@@ -31,10 +31,38 @@ export function TurnRail({ items, activeId, onSelect }: TurnRailProps) {
 
   return (
     <div
-      className="pointer-events-none fixed right-3 top-1/2 z-30 hidden -translate-y-1/2 items-center gap-2.5 lg:flex"
+      className="pointer-events-none absolute left-2.5 top-1/2 z-30 hidden -translate-y-1/2 items-center gap-2.5 lg:flex"
       onMouseLeave={() => setHoverIdx(null)}
     >
-      {/* Hover Preview Card */}
+      {/* Minimalist Tick Rail (left-aligned) */}
+      <div className="pointer-events-auto flex flex-col items-start gap-[5px] rounded-full py-2 pl-1 pr-2">
+        {visibleItems.map((item, idx) => {
+          const isActive = item.domId === activeId;
+          const isHovered = hoverIdx === idx;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-label={`跳到第 ${idx + 1} 轮`}
+              onMouseEnter={() => setHoverIdx(idx)}
+              onClick={() => onSelect(item.domId)}
+              className="group flex h-2.5 items-center justify-start px-1 py-1"
+            >
+              <span
+                className={`block rounded-full transition-all duration-150 ${
+                  isHovered
+                    ? "h-[3px] w-5 bg-[var(--ink)]"
+                    : isActive
+                      ? "h-[2.5px] w-4 bg-[var(--ink)]/80"
+                      : "h-[2px] w-2.5 bg-[var(--muted)]/45 group-hover:w-4 group-hover:bg-[var(--ink)]/75"
+                }`}
+              />
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Hover Preview Card (opens cleanly to the right of the left rail) */}
       {hoveredItem && (
         <div className="pointer-events-none w-[264px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 shadow-xl backdrop-blur-md transition">
           <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
@@ -51,34 +79,6 @@ export function TurnRail({ items, activeId, onSelect }: TurnRailProps) {
           )}
         </div>
       )}
-
-      {/* Minimalist Tick Rail */}
-      <div className="pointer-events-auto flex flex-col items-end gap-[5px] rounded-full py-2 pl-2 pr-1">
-        {visibleItems.map((item, idx) => {
-          const isActive = item.domId === activeId;
-          const isHovered = hoverIdx === idx;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              aria-label={`跳到第 ${idx + 1} 轮`}
-              onMouseEnter={() => setHoverIdx(idx)}
-              onClick={() => onSelect(item.domId)}
-              className="group flex h-2.5 items-center justify-end px-1 py-1"
-            >
-              <span
-                className={`block rounded-full transition-all duration-150 ${
-                  isHovered
-                    ? "h-[3px] w-5 bg-[var(--ink)]"
-                    : isActive
-                      ? "h-[2.5px] w-4 bg-[var(--ink)]/80"
-                      : "h-[2px] w-2.5 bg-[var(--muted)]/45 group-hover:w-4 group-hover:bg-[var(--ink)]/75"
-                }`}
-              />
-            </button>
-          );
-        })}
-      </div>
     </div>
   );
 }

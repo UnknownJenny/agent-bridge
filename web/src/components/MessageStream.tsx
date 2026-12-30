@@ -18,12 +18,15 @@ import type {
   BridgePeer,
   BridgeRoom,
   CenterView,
+  HandoffRecord,
+  PendingElicitation,
   QuoteItem,
   TranscriptTurn,
 } from "@/lib/types";
-import { clockTime, firstSummaryLine, relTime } from "@/lib/api";
+import { clockTime, fetchHandoffPreview, firstSummaryLine, relTime } from "@/lib/api";
 import { getAgentBrand } from "@/lib/agents";
 import { AgentAvatar } from "./AgentAvatar";
+import { ElicitationCard } from "./ElicitationCard";
 import { MarkdownView } from "./MarkdownView";
 import { QuoteList } from "./QuoteCard";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -35,6 +38,10 @@ interface MessageStreamProps {
   turns: TranscriptTurn[];
   centerView: CenterView;
   pendingApprovals: BridgeMessage[];
+  pendingElicitations?: PendingElicitation[];
+  activeHandoff?: HandoffRecord | null;
+  onJumpToPeer?: (peerId: string) => void;
+  onElicitationResolved?: () => void;
   recentMessages: BridgeMessage[];
   peers: BridgePeer[];
   mdPreview: boolean;
@@ -104,12 +111,75 @@ function writeSavedScroll(key: string, pos: SavedScroll) {
   } catch {}
 }
 
+function HandoffBanner({
+  handoff,
+  onJumpToPeer,
+}: {
+  handoff: HandoffRecord;
+  onJumpToPeer?: (peerId: string) => void;
+}) {
+  const [preview, setPreview] = useState<string | null>(handoff.preview || null);
+  const [loading, setLoading] = useState(false);
+
+  const handleToggle = (e: React.SyntheticEvent<HTMLDetailsElement>) => {
+    const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+    if (!isOpen || preview !== null || loading) return;
+    setLoading(true);
+    fetchHandoffPreview(handoff.targetSessionKey)
+      .then((txt) => setPreview(txt || "（无预览内容）"))
+      .catch(() => setPreview("（读取预览失败）"))
+      .finally(() => setLoading(false));
+  };
+
+  return (
+    <details
+      onToggle={handleToggle}
+      className="rounded-2xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-4 py-2.5 text-[12px] text-[var(--ink-2)]"
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-[var(--ink)]">
+        <span>
+          已从 {handoff.sourceClient === "codex" ? "Codex" : "Antigravity"} 无损交接（
+          {handoff.sourceTitle || handoff.sourcePeerId} · 第 {handoff.boundaryTurn}/
+          {handoff.totalTurns} 轮 · {(handoff.byteLength / 1024).toFixed(1)} KB）
+        </span>
+        {onJumpToPeer && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              onJumpToPeer(handoff.sourcePeerId);
+            }}
+            className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] hover:bg-[var(--bg-soft)]"
+          >
+            查看源会话
+          </button>
+        )}
+      </summary>
+      <pre className="mt-2.5 max-h-60 overflow-auto whitespace-pre-wrap rounded-xl bg-[var(--bg-surface)] p-3 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
+        {loading ? "正在按需读取交接上下文…" : preview || ""}
+      </pre>
+    </details>
+  );
+}
+
+function stripLegacyDoneTag(text?: string): string {
+  if (!text) return "";
+  return text
+    .replace(/^[ \t]*\[DONE\][ \t]*$/gim, "")
+    .replace(/\s*\[DONE\]\s*$/i, "")
+    .trimEnd();
+}
+
 export function MessageStream({
   room,
   peer,
   turns,
   centerView,
   pendingApprovals,
+  pendingElicitations = [],
+  activeHandoff = null,
+  onJumpToPeer,
+  onElicitationResolved,
   recentMessages,
   peers,
   mdPreview,
@@ -411,7 +481,7 @@ export function MessageStream({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Sticky Mobile Turn Rhythm Bar (pinned cleanly right below header!) */}
       {room && centerView === "chat" && agentOnlyTurns.length > 0 && (
         <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--bg-sidebar)] px-4 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden">
@@ -444,7 +514,7 @@ export function MessageStream({
         </div>
       )}
 
-      {/* Right-Edge Minimalist Turn Rail (available across all UI styles) */}
+      {/* Left-Edge Minimalist Turn Rail (inside chat area, never collides with side panels) */}
       {centerView === "chat" && (
         <TurnRail
           items={turnRailItems}
@@ -493,6 +563,14 @@ export function MessageStream({
         className="flex-1 overflow-y-auto px-5 pt-6 pb-8 md:px-14 lg:px-24"
       >
         <div className="mx-auto flex w-full max-w-[740px] flex-col gap-7">
+        {/* Cross-Harness Handoff Provenance Strip (lazy-loads preview on expand) */}
+        {!room && activeHandoff && centerView === "chat" && (
+          <HandoffBanner
+            handoff={activeHandoff}
+            onJumpToPeer={onJumpToPeer}
+          />
+        )}
+
         {/* Load Earlier History Trigger (for long native sessions & long live rooms) */}
         {centerView === "chat" && hasMoreHistory && onLoadMoreHistory && (
           <div className="flex justify-center">
@@ -567,7 +645,7 @@ export function MessageStream({
                 .map(({ msg, step }) => {
                   const isUser = msg.sender === "user";
                   const brand = getAgentBrand(msg.sender);
-                  const hasDone = /\[DONE\]/.test(msg.text || "");
+                  const cleanText = isUser ? msg.text || "" : stripLegacyDoneTag(msg.text);
                   return (
                     <button
                       key={msg.id}
@@ -600,20 +678,15 @@ export function MessageStream({
                           <span className="font-semibold text-[var(--ink)]">
                             {isUser ? "你" : brand.name}
                           </span>
-                          {hasDone && (
-                            <span className="rounded-full bg-[var(--accent-light)] px-2 py-0.5 text-[12px] font-medium text-[var(--accent-ink)]">
-                              达成共识
-                            </span>
-                          )}
                           {msg.failed && (
                             <span className="text-[12px] text-[var(--danger)]">已中断</span>
                           )}
                           <span className="text-[12px] text-[var(--muted)]">
-                            {clockTime(msg.createdAtMs)} · {(msg.text || "").length} 字
+                            {clockTime(msg.createdAtMs)} · {cleanText.length} 字
                           </span>
                         </div>
                         <div className="chat-body-text truncate">
-                          {firstSummaryLine(msg.text, 100)}
+                          {firstSummaryLine(cleanText, 100)}
                         </div>
                       </div>
                       <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted)]" />
@@ -749,7 +822,7 @@ export function MessageStream({
                 const brand = getAgentBrand(msg.sender);
                 const canCollapse = !msg.streaming;
                 const isCollapsed = canCollapse && collapsedIds.has(msg.id);
-                const hasDone = !msg.streaming && /\[DONE\]/.test(msg.text || "");
+                const displayText = stripLegacyDoneTag(msg.text);
                 const msgSource = step ? `${brand.name} #${String(step).padStart(2, "0")}` : brand.name;
 
                 return (
@@ -782,11 +855,6 @@ export function MessageStream({
                           {msg.streaming && (
                             <span className="rounded-full bg-[var(--accent-light)] px-2 py-0.5 text-[12px] font-medium text-[var(--accent-ink)]">
                               思考输出中
-                            </span>
-                          )}
-                          {hasDone && (
-                            <span className="rounded-full bg-[var(--accent-light)] px-2 py-0.5 text-[12px] font-medium text-[var(--accent-ink)]">
-                              达成共识
                             </span>
                           )}
                           {msg.failed && (
@@ -920,7 +988,7 @@ export function MessageStream({
                       >
                         {isCollapsed ? (
                           <div className="chat-body-text truncate">
-                            {firstSummaryLine(msg.text, 120)}
+                            {firstSummaryLine(displayText, 120)}
                           </div>
                         ) : (
                           <>
@@ -929,14 +997,14 @@ export function MessageStream({
                               activities={msg.activities}
                               statusText={msg.statusText}
                               streaming={Boolean(msg.streaming)}
-                              hasAnswer={Boolean(msg.text && msg.text.trim())}
+                              hasAnswer={Boolean(displayText && displayText.trim())}
                             />
-                            {msg.text && msg.text.trim() ? (
-                              <MarkdownView text={msg.text} raw={!mdPreview} onZoomImage={onZoomImage} />
+                            {displayText && displayText.trim() ? (
+                              <MarkdownView text={displayText} raw={!mdPreview} onZoomImage={onZoomImage} />
                             ) : msg.streaming ? null : (
                               <div className="text-[12.5px] text-[var(--muted)]">（无文字输出）</div>
                             )}
-                            {canCollapse && (msg.text || "").length > 260 && (
+                            {canCollapse && displayText.length > 260 && (
                               <div className="mt-3 flex justify-end border-t border-[var(--border)]/60 pt-2">
                                 <button
                                   type="button"
@@ -1270,6 +1338,25 @@ export function MessageStream({
               })}
           </div>
         )}
+        {/* Interactive ACP Elicitation Questions */}
+        {centerView === "chat" &&
+          pendingElicitations
+            .filter((el) =>
+              room
+                ? el.scope === "room" && el.scopeId === room.id
+                : peer
+                  ? el.scope === "peer" && el.scopeId === peer.id
+                  : false,
+            )
+            .map((el) => (
+              <ElicitationCard
+                key={el.id}
+                item={el}
+                onResolved={() => onElicitationResolved?.()}
+                onToast={onToast}
+              />
+            ))}
+
         {msgCount > 0 && centerView === "chat" && (
           <div className="flex items-center justify-center gap-3 pt-1 opacity-45 select-none">
             <span className="h-px w-10 bg-[var(--border-strong)]" />

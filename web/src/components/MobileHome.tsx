@@ -523,23 +523,30 @@ export function MobileHome({
             ) : (
               filteredRooms.map((r, idx) => {
                 const isRunning = r.status === "running";
+                const isWaitingHuman = Boolean(r.waitingHuman);
                 const isNeeds = Boolean(r.needsContinue);
                 const isPinned = pinnedItemSet.has(`room:${r.id}`);
-                const cardTheme = isRunning
-                  ? "bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
-                  : isNeeds
-                    ? "bg-[var(--accent-soft)] text-[#161618]"
-                    : idx === 0
-                      ? "bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
-                      : "bg-[var(--bg-card)] text-[var(--ink)]";
+                const cardTheme = isWaitingHuman
+                  ? "bg-amber-500/15 text-[var(--ink)] border border-amber-500/40"
+                  : isRunning
+                    ? "bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
+                    : isNeeds
+                      ? "bg-[var(--accent-soft)] text-[#161618]"
+                      : idx === 0
+                        ? "bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
+                        : "bg-[var(--bg-card)] text-[var(--ink)]";
                 const isDarkCard = cardTheme.includes("charcoal");
-                const badgeText = isRunning
-                  ? "双端对话中"
-                  : isNeeds
-                    ? "待你继续"
-                    : r.status === "completed"
-                      ? "已完成"
-                      : "已暂停";
+                const badgeText = isWaitingHuman
+                  ? "待你确认"
+                  : isRunning
+                    ? "运行中"
+                    : isNeeds
+                      ? "待你继续"
+                      : r.status === "error"
+                        ? "中断报错"
+                        : r.status === "paused"
+                          ? "已暂停"
+                          : "已就绪";
 
                 return (
                   <div

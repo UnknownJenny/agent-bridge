@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
+  ArrowRightLeft,
+  BookOpen,
   Check,
   Copy,
   Download,
@@ -20,7 +22,7 @@ import type {
   WorkspacePrefs,
 } from "@/lib/types";
 import { NativeHistoryActions } from "./NativeHistoryActions";
-import { postJson } from "@/lib/api";
+import { handoffSession, postJson, updateRoomMemory } from "@/lib/api";
 
 interface MoreDrawerProps {
   open: boolean;
@@ -34,6 +36,7 @@ interface MoreDrawerProps {
   onDeletePeer: (peer: BridgePeer) => void;
   onToast?: (msg: string) => void;
   onHistoryChanged: (sessionKey?: string) => Promise<void>;
+  onHandoffCreated?: (targetSessionKey: string, targetClient: "codex" | "antigravity") => Promise<void>;
 }
 
 export function MoreDrawer({
@@ -48,10 +51,65 @@ export function MoreDrawer({
   onDeletePeer,
   onToast,
   onHistoryChanged,
+  onHandoffCreated,
 }: MoreDrawerProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [savingMemory, setSavingMemory] = useState(false);
+  const [handoffTarget, setHandoffTarget] = useState<"codex" | "antigravity">("codex");
+  const [handoffNote, setHandoffNote] = useState("");
+  const [handoffBusy, setHandoffBusy] = useState(false);
+
+  useEffect(() => {
+    setMemoryDraft(room?.memory || "");
+  }, [room?.id, room?.memoryVersion, room?.memory]);
+
+  useEffect(() => {
+    if (peer) {
+      setHandoffTarget(peer.client === "codex" ? "antigravity" : "codex");
+      setHandoffNote("");
+    }
+  }, [peer?.id, peer?.client]);
 
   if (!open) return null;
+
+  const handleSaveMemory = async () => {
+    if (!room) return;
+    setSavingMemory(true);
+    try {
+      await updateRoomMemory(room.id, memoryDraft, room.memoryVersion ?? 0);
+      onToast?.("已更新畅聊室共享记忆");
+      await onHistoryChanged();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : "保存共享记忆失败");
+    } finally {
+      setSavingMemory(false);
+    }
+  };
+
+  const handleHandoff = async () => {
+    if (!peer) return;
+    setHandoffBusy(true);
+    try {
+      const res = await handoffSession(peer.id, {
+        targetClient: handoffTarget,
+        note: handoffNote.trim() || undefined,
+      });
+      onToast?.(
+        `已无损交接至 ${handoffTarget === "codex" ? "Codex" : "Antigravity"}（打包 ${Math.round((res.handoff?.byteLength || 0) / 1024 * 10) / 10} KB）`,
+      );
+      if (onHandoffCreated) {
+        await onHandoffCreated(res.sessionKey, handoffTarget);
+      } else {
+        await onHistoryChanged(res.sessionKey);
+      }
+      onClose();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : "交接失败");
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
 
   const copyText = async (key: string, text: string, label = "已复制") => {
     try {
@@ -97,7 +155,91 @@ export function MoreDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-4 p-4">
-          {!room && peer && ["codex", "antigravity"].includes(peer.client) && <NativeHistoryActions key={peer.id} sessionKey={peer.id} onToast={onToast} onChanged={onHistoryChanged} />}
+          {!room && peer && ["codex", "antigravity"].includes(peer.client) && (
+            <>
+              <NativeHistoryActions
+                key={peer.id}
+                sessionKey={peer.id}
+                onToast={onToast}
+                onChanged={onHistoryChanged}
+              />
+
+              {/* Cross-Harness Handoff Card */}
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-3 text-[12.5px]">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  跨 Agent 无损交接
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
+                  保留首轮目标锚点、近期完整轮次与省略索引（≤16 KB 纯规则打包），新建独立目标会话继续推进，不污染原对话。
+                </p>
+                <div className="flex gap-1.5">
+                  {(["codex", "antigravity"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setHandoffTarget(t)}
+                      className={`flex-1 rounded-xl border py-1.5 text-[12px] font-medium transition ${
+                        handoffTarget === t
+                          ? "border-[var(--charcoal)] bg-[var(--charcoal)] text-[var(--charcoal-fg)]"
+                          : "border-[var(--border)] bg-[var(--bg-sidebar)] text-[var(--ink-2)] hover:bg-[var(--bg-soft)]"
+                      }`}
+                    >
+                      交给 {t === "codex" ? "Codex" : "Antigravity"}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={handoffNote}
+                  onChange={(e) => setHandoffNote(e.target.value)}
+                  placeholder="可选交接说明（例如：继续修复测试并提交）"
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-[12px] text-[var(--ink)] outline-none focus:border-[var(--ink-2)]"
+                />
+                <button
+                  type="button"
+                  disabled={handoffBusy}
+                  onClick={() => void handleHandoff()}
+                  className="w-full rounded-xl bg-[var(--charcoal)] py-2 text-[12px] font-semibold text-[var(--charcoal-fg)] transition hover:opacity-90 disabled:opacity-40"
+                >
+                  {handoffBusy ? "正在打包并创建目标会话…" : "一键无损交接"}
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* Room Shared Memory Card */}
+          {room && (
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-2.5 text-[12.5px]">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                  <BookOpen className="h-3.5 w-3.5" />
+                  畅聊室共享记忆
+                </span>
+                <span className="rounded-full bg-[var(--bg-soft)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]">
+                  v{room.memoryVersion || 0}
+                </span>
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
+                记录双方共识、约束或关键文件路径。仅在版本变更或 <code>/compact</code> 压缩后自动增量注入，不浪费 Token。
+              </p>
+              <textarea
+                rows={4}
+                value={memoryDraft}
+                onChange={(e) => setMemoryDraft(e.target.value)}
+                placeholder="例如：本任务严禁修改数据库 schema；核心入口在 server/acp-room.mjs…"
+                className="w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 py-2 text-[12px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--ink-2)]"
+              />
+              <button
+                type="button"
+                disabled={savingMemory || memoryDraft === (room.memory || "")}
+                onClick={() => void handleSaveMemory()}
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] py-1.5 text-[12px] font-medium text-[var(--ink)] transition hover:bg-[var(--bg-soft)] disabled:opacity-40"
+              >
+                {savingMemory ? "保存中…" : "保存共享记忆"}
+              </button>
+            </div>
+          )}
           {/* Room Archive & Full Resume IDs */}
           {room && (
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-3">

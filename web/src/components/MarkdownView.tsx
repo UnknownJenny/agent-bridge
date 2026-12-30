@@ -1,11 +1,93 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { Check, Copy } from "lucide-react";
 import { postJson, resolveImgSrc } from "@/lib/api";
+
+async function copyTextReliable(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function extractNodeText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return "";
+}
+
+function CodeBlock({ children }: { children?: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+
+  let language = "";
+  if (React.isValidElement<{ className?: string }>(children)) {
+    const cls = String(children.props.className || "");
+    const m = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+    if (m?.[1]) language = m[1].toLowerCase();
+  }
+  const rawCode = extractNodeText(children).replace(/\n$/, "");
+
+  const handleCopy = async () => {
+    const ok = await copyTextReliable(rawCode);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
+  };
+
+  return (
+    <div className="my-3 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--code-bg)]">
+      <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-[11px] text-[var(--muted)] select-none">
+        <span className="font-mono">{language || "code"}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          title="复制代码块"
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-2)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+              <span>已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="!m-0 !rounded-none !border-0 !bg-transparent !px-3.5 !py-3 overflow-x-auto [font-variant-ligatures:none]">
+        {children}
+      </pre>
+    </div>
+  );
+}
 
 /**
  * Normalize LaTeX \[...\] and \(...\) delimiters to $$...$$ and $...$ outside
@@ -51,6 +133,7 @@ export const MarkdownView = React.memo(function MarkdownView({
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
         components={{
+          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
           a: ({ href, children, ...props }) => {
             const url = href || "";
             if (url.startsWith("file://") || url.startsWith("/Users/") || url.startsWith("/")) {

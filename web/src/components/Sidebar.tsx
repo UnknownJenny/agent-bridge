@@ -665,6 +665,8 @@ export function Sidebar({
                   const r = entry.room;
                   const active = r.id === selectedRoomId;
                   const isRunning = r.status === "running";
+                  const isWaitingHuman = Boolean(r.waitingHuman);
+                  const isError = r.status === "error";
                   return isCodexCompact ? (
                     <div
                       key={r.id}
@@ -679,12 +681,22 @@ export function Sidebar({
                     >
                       <span className="min-w-0 flex-1 truncate text-[13px]">{r.title}</span>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        {isRunning && (
+                        {isWaitingHuman ? (
+                          <span
+                            title="待你确认"
+                            className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500"
+                          />
+                        ) : isRunning ? (
                           <span
                             title="运行中"
                             className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-ink)]"
                           />
-                        )}
+                        ) : isError ? (
+                          <span
+                            title="异常中断"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--danger)]"
+                          />
+                        ) : null}
                         {itemPinned && <Pin className="h-3 w-3 shrink-0 text-[var(--muted)]" />}
                         <span className="text-[11px] tabular-nums text-[var(--muted)] group-hover/row:hidden">
                           {relTime(r.updatedAtMs || r.createdAtMs)}
@@ -745,9 +757,19 @@ export function Sidebar({
                           <AgentAvatar agent="codex" size="xs" />
                         </span>
                         {itemPinned && <Pin className="h-3 w-3 shrink-0" />}
-                        {isRunning && (
+                        {isWaitingHuman ? (
+                          <span
+                            title="待你确认"
+                            className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400"
+                          >
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+                            待确认
+                          </span>
+                        ) : isRunning ? (
                           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
-                        )}
+                        ) : isError ? (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />
+                        ) : null}
                         <span className="truncate">{proj}</span>
                         <span>·</span>
                         <span className="shrink-0">{relTime(r.updatedAtMs || r.createdAtMs)}</span>
@@ -921,6 +943,8 @@ export function Sidebar({
                         const r = entry.room;
                         const active = r.id === selectedRoomId;
                         const isRunning = r.status === "running";
+                        const isWaitingHuman = Boolean(r.waitingHuman);
+                        const isError = r.status === "error";
                         if (isCodexCompact) {
                           return (
                             <div
@@ -938,9 +962,16 @@ export function Sidebar({
                                 {r.title}
                               </span>
                               <div className="flex shrink-0 items-center gap-1">
-                                {isRunning && (
+                                {isWaitingHuman ? (
+                                  <span
+                                    title="待你确认"
+                                    className="h-2 w-2 animate-pulse rounded-full bg-amber-500"
+                                  />
+                                ) : isRunning ? (
                                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
-                                )}
+                                ) : isError ? (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />
+                                ) : null}
                                 {itemPinned && <Pin className="h-3 w-3 text-[var(--muted)]" />}
                                 <button
                                   type="button"
@@ -1000,10 +1031,21 @@ export function Sidebar({
                                 <AgentAvatar agent="codex" size="xs" />
                               </span>
                               {itemPinned && <Pin className="h-3 w-3 shrink-0" />}
-                              {isRunning && (
-                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
+                              {isWaitingHuman ? (
+                                <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
+                                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+                                  待确认
+                                </span>
+                              ) : isRunning ? (
+                                <>
+                                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-ink)]" />
+                                  <span>运行中</span>
+                                </>
+                              ) : isError ? (
+                                <span className="text-[var(--danger)]">中断</span>
+                              ) : (
+                                <span>就绪</span>
                               )}
-                              <span>{isRunning ? "对话中" : "双端"}</span>
                               <span>·</span>
                               <span>{r.turnCount || 0} 轮</span>
                               <span>·</span>

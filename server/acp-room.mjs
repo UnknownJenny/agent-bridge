@@ -1,160 +1,80 @@
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
-import {
-  getCodexContextWindow,
-  updateAgyCatalogFromConfigOptions,
-  updateAgySlashCommands,
-} from "./model-catalog.mjs";
+import { getCodexContextWindow } from "./model-catalog.mjs";
 import {
   compactCodexThread,
   readLatestCodexContextUsage,
 } from "./codex-driver.mjs";
-import { getAgyRuntimeInfo, recordAgyHandshake } from "./agy-runtime.mjs";
+import { getAgyRuntimeInfo } from "./agy-runtime.mjs";
+import {
+  ROOM_MEMORY_MAX_BYTES,
+  buildRoomContextPrefix,
+  capRoomMessageText,
+  parseSilentDirective,
+  resolveAgentRelayTarget,
+  resolveRoomTurnRouting,
+} from "./room-context.mjs";
+import {
+  AGY_APP_DATA_DIR,
+  AgyAcpPeer,
+  IDLE_TIMEOUT_MS,
+  WATCHDOG_TICK_MS,
+  buildAgyProxyEnv,
+  findAgyBinary,
+  formatQuotesForPrompt,
+  normalizeQuotes,
+  readLatestAgyAcpContextUsage,
+  upsertActivity,
+} from "./drivers/agy-acp.mjs";
+import { runCodexTurn } from "./drivers/codex-exec.mjs";
 
-const CODEX_BIN = process.env.CODEX_BIN || "codex";
+// Re-export driver primitives for backwards compatibility with existing imports & tests.
+export {
+  AgyAcpPeer,
+  buildAgyProxyEnv,
+  findAgyBinary,
+  formatQuotesForPrompt,
+  normalizeQuotes,
+  readLatestAgyAcpContextUsage,
+  runCodexTurn,
+  upsertActivity,
+};
 
-// A turn is only considered dead after this long with NO output/event at all.
-// (Long reasoning / long tool runs keep emitting events, so they are never cut.)
-const IDLE_TIMEOUT_MS = Number(process.env.AGENT_BRIDGE_IDLE_TIMEOUT_MS || 10 * 60 * 1000);
 const PEER_IDLE_SHUTDOWN_MS = 30 * 60 * 1000;
-const WATCHDOG_TICK_MS = Math.min(5000, Math.max(100, Math.floor(IDLE_TIMEOUT_MS / 3)));
 const SAVE_THROTTLE_MS = 1500;
 const HARD_TURN_CAP = 50;
-
-// Isolated Antigravity data folder: keeps `agy acp` from resuming/taking over the
-// user's own conversations (known agy >= 1.5.17 behaviour, see Agent HUD docs).
-const AGY_APP_DATA_DIR = "antigravity-agent-bridge";
-
-/**
- * Build child-process env for `agy`, automatically inheriting macOS system proxy
- * settings (`scutil --proxy`) when no proxy env vars are explicitly set.
- * Needed because launchd-managed processes do not inherit shell proxy env vars
- * and the `agy` binary does not read macOS system proxy settings directly.
- */
-export function buildAgyProxyEnv(baseEnv = process.env) {
-  const env = { ...baseEnv };
-  const hasExplicitProxy = Boolean(
-    env.HTTPS_PROXY || env.https_proxy ||
-    env.HTTP_PROXY || env.http_proxy ||
-    env.ALL_PROXY || env.all_proxy
-  );
-  if (hasExplicitProxy || process.platform !== "darwin") {
-    return env;
-  }
-  try {
-    const out = execFileSync("/usr/sbin/scutil", ["--proxy"], {
-      encoding: "utf8",
-      timeout: 1500,
-    });
-    const getVal = (key) => {
-      const m = out.match(new RegExp(`^\\s*${key}\\s*:\\s*(.+)$`, "m"));
-      return m ? m[1].trim() : "";
-    };
-    const httpEnabled = getVal("HTTPEnable") === "1";
-    const httpHost = getVal("HTTPProxy");
-    const httpPort = getVal("HTTPPort");
-    const httpsEnabled = getVal("HTTPSEnable") === "1";
-    const httpsHost = getVal("HTTPSProxy");
-    const httpsPort = getVal("HTTPSPort");
-    const socksEnabled = getVal("SOCKSEnable") === "1";
-    const socksHost = getVal("SOCKSProxy");
-    const socksPort = getVal("SOCKSPort");
-
-    if (httpEnabled && httpHost && httpPort) {
-      env.HTTP_PROXY = `http://${httpHost}:${httpPort}`;
-      env.http_proxy = env.HTTP_PROXY;
-    }
-    if (httpsEnabled && httpsHost && httpsPort) {
-      env.HTTPS_PROXY = `http://${httpsHost}:${httpsPort}`;
-      env.https_proxy = env.HTTPS_PROXY;
-    }
-    // Only fall back to SOCKS5 ALL_PROXY when no HTTP/HTTPS proxy is enabled;
-    // setting ALL_PROXY=socks5:// alongside HTTP/HTTPS can stall agy's transport.
-    if (!env.HTTP_PROXY && !env.HTTPS_PROXY && socksEnabled && socksHost && socksPort) {
-      env.ALL_PROXY = `socks5://${socksHost}:${socksPort}`;
-      env.all_proxy = env.ALL_PROXY;
-    }
-
-    const exceptionsMatch = out.match(/ExceptionsList\s*:\s*<array>\s*\{([\s\S]*?)\}/);
-    const noProxySet = new Set(["localhost", "127.0.0.1"]);
-    if (exceptionsMatch) {
-      for (const line of exceptionsMatch[1].split("\n")) {
-        const item = line.match(/^\s*\d+\s*:\s*(.+)$/)?.[1]?.trim();
-        if (item && item !== "<local>") noProxySet.add(item);
-      }
-    }
-    if (env.HTTP_PROXY || env.HTTPS_PROXY || env.ALL_PROXY) {
-      const noProxy = Array.from(noProxySet).join(",");
-      env.NO_PROXY = env.NO_PROXY || noProxy;
-      env.no_proxy = env.no_proxy || env.NO_PROXY;
-    }
-  } catch {
-    // Best-effort only; fall back to baseEnv if scutil fails.
-  }
-  return env;
-}
-
-/**
- * Read the true single-call context window occupancy from `agy acp`'s isolated
- * `transcript.jsonl` (latest `PLANNER_RESPONSE`).
- * `agy acp`'s `usage_update.used` sums all tool-call LLM requests in a turn
- * (cumulative billing total, which can easily exceed 1.0M), whereas the latest
- * `PLANNER_RESPONSE` (`input_tokens + cache_read_tokens`) reflects the actual
- * current context window usage.
- */
-export function readLatestAgyAcpContextUsage(sessionId, appDataDir = AGY_APP_DATA_DIR) {
-  if (!sessionId) return null;
-  const p = path.join(
-    os.homedir(),
-    ".gemini",
-    appDataDir || AGY_APP_DATA_DIR,
-    "brain",
-    sessionId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
-  if (!fs.existsSync(p)) return null;
-  try {
-    const stat = fs.statSync(p);
-    const readSize = Math.min(stat.size, 64 * 1024);
-    const fd = fs.openSync(p, "r");
-    const buf = Buffer.alloc(readSize);
-    fs.readSync(fd, buf, 0, readSize, Math.max(0, stat.size - readSize));
-    fs.closeSync(fd);
-    const lines = buf.toString("utf8").split("\n").filter(Boolean);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      try {
-        const obj = JSON.parse(lines[i]);
-        if (obj.type === "PLANNER_RESPONSE" && (obj.input_tokens || obj.cache_read_tokens)) {
-          const input = Number(obj.input_tokens || 0);
-          const cacheRead = Number(obj.cache_read_tokens || 0);
-          const output = Number(obj.output_tokens || 0);
-          return {
-            used: input + cacheRead,
-            inputTokens: input,
-            cachedReadTokens: cacheRead,
-            outputTokens: output,
-            thoughtTokens: Number(obj.thought_tokens || 0),
-          };
-        }
-      } catch {}
-    }
-  } catch {}
-  return null;
-}
 
 const ROOM_DIRECTIVE =
   "[双端畅聊室系统提示：你正处于自动双向接力的畅聊室内。请把完整回复直接写在正文里，系统会自动转交给另一方；" +
   "本畅聊室内不要调用 agent-bridge 的 send_message / get_replies / read_session 工具。" +
-  "若任务已完成、双方已达成共识或需要人类拍板，请在回复末尾单独一行写 [DONE]。]";
+  "若任务已完成、双方已达成共识或需要人类拍板，请在回复末尾单独一行写 [DONE]；" +
+  "若本轮无需补充发言，可仅回复 [[NO_REPLY]] 保持静默。]";
+
+const MENTION_ROOM_DIRECTIVE =
+  "[多 Agent @ 协作室系统提示：本房间由 @ 提及驱动接力。请把完整回复直接写在正文里，" +
+  "不要调用 agent-bridge 的 send_message / get_replies / read_session 工具。" +
+  "如果你希望另一方接着审查、补充或执行，请在正文里明确写出 @Codex 或 @Agy（代码块之外）；" +
+  "若本轮任务已完成无需唤起对方，直接正常回答即可，不要多余 @。若无需发言可仅回复 [[NO_REPLY]]。]";
+
+const SINGLE_LOCKED_DIRECTIVE =
+  "[单端锁定系统提示：用户当前已关闭自动互 @ 接力，本轮仅由你直接面向用户完整回复，系统不会自动转交或唤起另一方；" +
+  "不要调用 agent-bridge 的 send_message / get_replies / read_session 工具。]";
 
 const AUTO_TITLE_DIRECTIVE =
-  "\n[自动命名：本房间尚未命名，请在回复最末尾单独附一行 [TITLE: 6到16字简短中文主题]（若同时有 [DONE] 则写在 [DONE] 之前或之后均可），系统会自动提取为房间标题并隐藏该行。]";
+  "\n[自动命名：本房间尚未命名，请在回复最末尾单独附一行 [TITLE: 6到16字简短中文主题]，系统会自动提取为房间标题并隐藏该行。]";
+
+function stripDoneMarker(replyText) {
+  const src = String(replyText || "");
+  const hasDone = /^\s*\[DONE\]\s*$/im.test(src) || /\[DONE\]\s*$/i.test(src);
+  if (!hasDone) return { hasDone: false, cleanedText: src };
+  const cleanedText = src
+    .replace(/^[ \t]*\[DONE\][ \t]*$/gim, "")
+    .replace(/\s*\[DONE\]\s*$/i, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { hasDone: true, cleanedText };
+}
 
 function deriveFallbackRoomTitle(rawText) {
   let clean = String(rawText || "")
@@ -191,680 +111,17 @@ function extractAutoTitle(replyText) {
 
 const id6 = () => crypto.randomBytes(3).toString("hex");
 
-export function findAgyBinary() {
-  const candidates = [
-    process.env.AGY_BIN,
-    path.join(os.homedir(), ".local", "bin", "agy"),
-    "/usr/local/bin/agy",
-    "/opt/homebrew/bin/agy",
-    path.join(os.homedir(), ".gemini", "antigravity", "bin", "agy"),
-  ].filter(Boolean);
-  for (const c of candidates) {
-    try {
-      if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
-    } catch {}
-  }
-  return null;
-}
-
-/** Pick the permission option that matches the decision (never blindly options[0]). */
-function pickPermissionOption(options, approve) {
-  const list = Array.isArray(options) ? options : [];
-  const text = (o) => `${o.kind || ""} ${o.optionId || ""} ${o.name || ""}`.toLowerCase();
-  if (approve) {
-    return (
-      list.find((o) => /allow_once|allow/.test(text(o)) && !/always|reject|deny/.test(text(o))) ||
-      list.find((o) => /allow/.test(text(o)))
-    );
-  }
-  return list.find((o) => /reject|deny/.test(text(o)));
-}
-
-export function normalizeQuotes(rawQuotes) {
-  if (!Array.isArray(rawQuotes)) return [];
-  return rawQuotes
-    .map((q) => {
-      if (!q) return null;
-      const text = String(typeof q === "string" ? q : q.text || "").trim();
-      if (!text) return null;
-      return {
-        text: text.slice(0, 4000),
-        source: typeof q === "object" && q.source ? String(q.source).trim().slice(0, 80) : "",
-        sender: typeof q === "object" && q.sender ? String(q.sender).trim().slice(0, 32) : "",
-        turnStep: typeof q === "object" && Number.isFinite(Number(q.turnStep)) ? Number(q.turnStep) : null,
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 6);
-}
-
-export function formatQuotesForPrompt(rawQuotes) {
-  const quotes = normalizeQuotes(rawQuotes);
-  if (quotes.length === 0) return "";
-  const blocks = quotes.map((q, i) => {
-    const tag = q.source || (quotes.length > 1 ? `引用 #${i + 1}` : "引用原文");
-    const body = q.text
-      .split(/\r?\n/)
-      .map((line) => `> ${line}`)
-      .join("\n");
-    return `【${tag}】\n${body}`;
-  });
-  return `[以下为人类本次精准引用的原文片段，请重点结合这些引用回应]\n${blocks.join("\n\n")}\n\n`;
-}
-
-export function upsertActivity(list, item) {
-  if (!Array.isArray(list) || !item) return;
-  const key = item.id || item.title;
-  const idx = list.findIndex((x) => (x.id || x.title) === key);
-  const entry = {
-    id: item.id || `act_${list.length + 1}`,
-    title: String(item.title || "工具调用").slice(0, 140),
-    status: String(item.status || "running"),
-    kind: String(item.kind || "tool"),
-  };
-  if (idx >= 0) {
-    list[idx] = { ...list[idx], ...entry };
-  } else {
-    list.push(entry);
-    if (list.length > 30) list.splice(0, list.length - 30);
-  }
-}
-
-/**
- * Standard ACP (Agent Client Protocol) JSON-RPC 2.0 client over stdio, driving
- * `agy acp` across multiple turns. Verified against agy 1.5.32.
- */
-export class AgyAcpPeer {
-  constructor({
-    cwd,
-    agyBin,
-    appDataDir = AGY_APP_DATA_DIR,
-    resumeSessionId,
-    allowNewFallback = true,
-    inRoom = true,
-    onChunk,
-    onThought,
-    onActivity,
-    onUsage,
-    onConfigOptions,
-    onStatus,
-    onPermission,
-    onExit,
-  }) {
-    this.cwd = cwd;
-    this.agyBin = agyBin;
-    this.appDataDir = appDataDir || AGY_APP_DATA_DIR;
-    this.resumeSessionId = resumeSessionId || null;
-    this.allowNewFallback = allowNewFallback !== false;
-    this.inRoom = inRoom !== false;
-    this.onChunk = onChunk;
-    this.onThought = onThought;
-    this.onActivity = onActivity;
-    this.onUsage = onUsage;
-    this.onConfigOptions = onConfigOptions;
-    this.onStatus = onStatus;
-    this.onPermission = onPermission;
-    this.onExit = onExit;
-    this.proc = null;
-    this.sessionId = null;
-    this.resumed = false;
-    this.initResult = null;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.ready = false;
-    this.lastActivity = Date.now();
-    this.startPromise = null;
-    this.appliedConfig = { model: null, effort: null, mode: null };
-  }
-
-  setTurnCallbacks({ onChunk, onThought, onActivity, onUsage, onStatus } = {}) {
-    if (onChunk !== undefined) this.onChunk = onChunk;
-    if (onThought !== undefined) this.onThought = onThought;
-    if (onActivity !== undefined) this.onActivity = onActivity;
-    if (onUsage !== undefined) this.onUsage = onUsage;
-    if (onStatus !== undefined) this.onStatus = onStatus;
-  }
-
-  touch() {
-    this.lastActivity = Date.now();
-  }
-
-  ensureStarted() {
-    if (this.ready && this.proc && !this.proc.killed) return Promise.resolve();
-    if (!this.startPromise) {
-      this.startPromise = this.#start().finally(() => {
-        this.startPromise = null;
-      });
-    }
-    return this.startPromise;
-  }
-
-  async applyConfig({ model, effort, mode } = {}) {
-    await this.ensureStarted();
-    const pairs = [
-      ["model", model],
-      ["thought_level", effort],
-      ["mode", mode],
-    ];
-    for (const [configId, val] of pairs) {
-      const clean = typeof val === "string" ? val.trim() : "";
-      const key = configId === "thought_level" ? "effort" : configId;
-      if (!clean || this.appliedConfig[key] === clean) continue;
-      try {
-        const res = await this.request(
-          "session/set_config_option",
-          { sessionId: this.sessionId, configId, value: clean },
-          15000,
-        );
-        this.appliedConfig[key] = clean;
-        if (res?.configOptions) {
-          updateAgyCatalogFromConfigOptions(res.configOptions);
-          this.onConfigOptions?.(res.configOptions);
-        }
-      } catch {
-        // Ignore unsupported config option gracefully without breaking the turn
-      }
-    }
-  }
-
-  async #start() {
-    const env = {
-      ...buildAgyProxyEnv(),
-      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-    };
-    if (this.inRoom) env.AGENT_BRIDGE_IN_ROOM = "1";
-
-    this.proc = spawn(
-      this.agyBin,
-      [
-        "acp",
-        "--app-data-dir",
-        this.appDataDir,
-        "--process-per-session",
-        "--disable-telemetry",
-      ],
-      {
-        cwd: this.cwd,
-        env,
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
-    let stderrTail = "";
-    this.proc.stderr.on("data", (d) => {
-      stderrTail = (stderrTail + d.toString("utf8")).slice(-600);
-    });
-    this.proc.on("error", (err) => this.#failAll(err));
-    this.proc.on("exit", (code) => {
-      this.ready = false;
-      this.#failAll(new Error(`agy acp 进程已退出 (code=${code})${stderrTail.trim() ? `：${stderrTail.trim().slice(-240)}` : ""}`));
-      this.onExit?.();
-    });
-
-    const rl = readline.createInterface({ input: this.proc.stdout });
-    rl.on("line", (line) => this.#onLine(line));
-
-    this.initResult = await this.request("initialize", {
-      protocolVersion: 1,
-      clientInfo: { name: "agent-bridge", version: "0.4.1" },
-      clientCapabilities: {},
-    }, 60000);
-    try {
-      recordAgyHandshake(this.initResult, this.agyBin);
-    } catch {}
-
-    // Try to resume the previous session (keeps agy's own context across restarts).
-    if (this.resumeSessionId) {
-      try {
-        const resumedRes = await this.request(
-          "session/resume",
-          { sessionId: this.resumeSessionId, cwd: this.cwd, mcpServers: [] },
-          60000,
-        );
-        this.sessionId = this.resumeSessionId;
-        this.resumed = true;
-        if (resumedRes?.configOptions) {
-          updateAgyCatalogFromConfigOptions(resumedRes.configOptions);
-          this.onConfigOptions?.(resumedRes.configOptions);
-        }
-      } catch (err) {
-        if (!this.allowNewFallback) {
-          throw new Error(
-            `无法挂接原生 Antigravity 会话 (${this.resumeSessionId.slice(0, 8)}): ${err?.message || err}`,
-          );
-        }
-        this.sessionId = null;
-      }
-    }
-    if (!this.sessionId) {
-      const created = await this.request("session/new", { cwd: this.cwd, mcpServers: [] }, 90000);
-      this.sessionId = created?.sessionId;
-      this.resumed = false;
-      if (created?.configOptions) {
-        updateAgyCatalogFromConfigOptions(created.configOptions);
-        this.onConfigOptions?.(created.configOptions);
-      }
-    }
-    if (!this.sessionId) throw new Error("agy acp session/new 未返回 sessionId");
-    this.ready = true;
-    this.touch();
-  }
-
-  #failAll(err) {
-    for (const [, w] of this.pending.entries()) w.reject(err);
-    this.pending.clear();
-  }
-
-  #onLine(line) {
-    this.touch();
-    let msg;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (msg.id !== undefined && !msg.method) {
-      const waiter = this.pending.get(msg.id);
-      if (waiter) {
-        this.pending.delete(msg.id);
-        if (msg.error) waiter.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-        else waiter.resolve(msg.result);
-      }
-      return;
-    }
-    if (msg.method === "session/update") {
-      const upd = msg.params?.update;
-      if (!upd) return;
-      switch (upd.sessionUpdate) {
-        case "agent_message_chunk": {
-          const t = upd.content?.text || "";
-          if (t) this.onChunk?.(t);
-          break;
-        }
-        case "agent_thought_chunk": {
-          const t = upd.content?.text || "";
-          if (t) this.onThought?.(t);
-          this.onStatus?.("正在深度思考…");
-          break;
-        }
-        case "tool_call":
-        case "tool_call_update": {
-          const title = upd.title || upd.kind || upd.toolCallId || "工具调用";
-          this.onActivity?.({
-            id: upd.toolCallId || title,
-            title,
-            status: upd.status || "running",
-            kind: upd.kind || "tool",
-          });
-          this.onStatus?.(`正在执行：${title}${upd.status ? ` (${upd.status})` : ""}`);
-          break;
-        }
-        case "usage_update": {
-          const turnUsage = upd._meta?.antigravity?.turnUsage || {};
-          this.onUsage?.({
-            used: Number(upd.used || 0),
-            size: Number(upd.size || 1048576),
-            inputTokens: Number(turnUsage.inputTokens || 0),
-            outputTokens: Number(turnUsage.outputTokens || 0),
-            cachedReadTokens: Number(turnUsage.cachedReadTokens || 0),
-            thoughtTokens: Number(turnUsage.thoughtTokens || 0),
-          });
-          break;
-        }
-        case "config_option_update": {
-          if (Array.isArray(upd.configOptions)) {
-            updateAgyCatalogFromConfigOptions(upd.configOptions);
-            this.onConfigOptions?.(upd.configOptions);
-          }
-          break;
-        }
-        case "available_commands_update": {
-          if (Array.isArray(upd.availableCommands)) {
-            updateAgySlashCommands(upd.availableCommands);
-          }
-          break;
-        }
-        default:
-          break;
-      }
-      return;
-    }
-    if (msg.method === "session/request_permission" && msg.id !== undefined) {
-      const options = msg.params?.options;
-      this.onStatus?.(`等待权限：${msg.params?.toolCall?.title || "工具调用"}`);
-      Promise.resolve(this.onPermission ? this.onPermission(msg.params) : true)
-        .then((approved) => {
-          const opt = pickPermissionOption(options, Boolean(approved));
-          this.#write({
-            jsonrpc: "2.0",
-            id: msg.id,
-            result: {
-              outcome: opt
-                ? { outcome: "selected", optionId: opt.optionId }
-                : { outcome: "cancelled" },
-            },
-          });
-        })
-        .catch(() => {
-          this.#write({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "cancelled" } } });
-        });
-    }
-  }
-
-  #write(obj) {
-    if (!this.proc || this.proc.killed || !this.proc.stdin.writable) {
-      throw new Error("agy acp 未运行");
-    }
-    this.proc.stdin.write(JSON.stringify(obj) + "\n");
-  }
-
-  /** Request with an *idle* watchdog: only fails after `idleMs` with no activity at all. */
-  request(method, params, idleMs = IDLE_TIMEOUT_MS) {
-    return new Promise((resolve, reject) => {
-      const id = this.nextId++;
-      const watchdog = setInterval(() => {
-        if (Date.now() - this.lastActivity > idleMs) {
-          clearInterval(watchdog);
-          this.pending.delete(id);
-          reject(new Error(`agy acp ${method} 超过 ${Math.round(idleMs / 60000)} 分钟无任何响应`));
-        }
-      }, WATCHDOG_TICK_MS);
-      this.pending.set(id, {
-        resolve: (v) => {
-          clearInterval(watchdog);
-          resolve(v);
-        },
-        reject: (e) => {
-          clearInterval(watchdog);
-          reject(e);
-        },
-      });
-      try {
-        this.touch();
-        this.#write({ jsonrpc: "2.0", id, method, params });
-      } catch (e) {
-        clearInterval(watchdog);
-        this.pending.delete(id);
-        reject(e);
-      }
-    });
-  }
-
-  async prompt(text) {
-    await this.ensureStarted();
-    let acc = "";
-    const prev = this.onChunk;
-    this.onChunk = (c) => {
-      acc += c;
-      prev?.(c);
-    };
-    try {
-      const res = await this.request("session/prompt", {
-        sessionId: this.sessionId,
-        prompt: [{ type: "text", text }],
-      });
-      if (res?.usage) {
-        this.onUsage?.({
-          used: Number(res.usage.totalTokens || res.usage.inputTokens || 0),
-          inputTokens: Number(res.usage.inputTokens || 0),
-          outputTokens: Number(res.usage.outputTokens || 0),
-          cachedReadTokens: Number(res.usage.cachedReadTokens || 0),
-          thoughtTokens: Number(res.usage.thoughtTokens || 0),
-        });
-      }
-      const final = acc.trim();
-      // agy reports model failures as normal end_turn text starting with "⚠ agent executor error:"
-      const failure = final
-        .split("\n")
-        .reverse()
-        .map((l) => l.trim().replace(/^⚠\s*/, ""))
-        .find((l) => l.startsWith("agent executor error:"));
-      if (failure) throw new Error(`Antigravity 模型调用失败：${failure.slice(21).trim()}`);
-      if (res?.stopReason && res.stopReason !== "end_turn") {
-        return `${final}${final ? "\n\n" : ""}（本轮因 ${res.stopReason} 提前结束）`.trim();
-      }
-      return final || "（Antigravity 本轮没有文字输出）";
-    } finally {
-      this.onChunk = prev;
-    }
-  }
-
-  cancel() {
-    try {
-      if (this.sessionId && this.ready) {
-        this.#write({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.sessionId } });
-      }
-    } catch {}
-  }
-
-  stop() {
-    try {
-      this.proc?.kill("SIGTERM");
-    } catch {}
-    this.ready = false;
-  }
-}
-
-/**
- * One Codex turn via `codex exec --json` (new thread) / `codex exec resume` (same thread).
- * The agent-bridge MCP is disabled for this run so it cannot double-dispatch inside a room.
- */
-export function runCodexTurn({
-  cwd,
-  threadId,
-  text,
-  model = "",
-  reasoningEffort = "",
-  sandboxMode = "",
-  onChunk,
-  onThought,
-  onActivity,
-  onUsage,
-  onStatus,
-  onProcess,
-}) {
-  return new Promise((resolve, reject) => {
-    const extra = ["-c", "mcp_servers.agent-bridge.enabled=false"];
-    if (model && model.trim()) extra.push("--model", model.trim());
-    if (reasoningEffort && reasoningEffort.trim()) {
-      extra.push("-c", `model_reasoning_effort=${reasoningEffort.trim()}`);
-    }
-    const cleanMode = String(sandboxMode || "").trim();
-    const isPlanMode = cleanMode === "plan";
-    const resolvedSandbox = isPlanMode
-      ? "read-only"
-      : ["read-only", "workspace-write", "danger-full-access"].includes(cleanMode)
-        ? cleanMode
-        : "";
-    if (resolvedSandbox) {
-      extra.push("-c", `sandbox_mode=${resolvedSandbox}`);
-    }
-    const effectiveText = isPlanMode
-      ? `[Plan 规划模式：当前为只读沙箱，请先充分调研并给出清晰、可执行的分步方案，不要修改任何文件。]\n\n${text}`
-      : text;
-    const args = threadId
-      ? ["exec", "resume", "--skip-git-repo-check", "--json", ...extra, threadId, "-"]
-      : ["exec", "--skip-git-repo-check", "--json", ...extra, "-C", cwd, "-"];
-
-    const child = spawn(CODEX_BIN, args, {
-      cwd,
-      env: { ...process.env, AGENT_BRIDGE_IN_ROOM: "1" },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    onProcess?.(child);
-
-    let resolvedThreadId = threadId || null;
-    const messages = []; // every completed agent_message of this turn, in order
-    const reasoningItems = new Map(); // id -> latest reasoning text
-    let lastUsage = null;
-    let failure = null;
-    let lastNotice = "";
-    let stderrBuf = "";
-    let lastActivity = Date.now();
-    let settled = false;
-
-    const done = (fn, val) => {
-      if (settled) return;
-      settled = true;
-      clearInterval(watchdog);
-      fn(val);
-    };
-    const watchdog = setInterval(() => {
-      if (Date.now() - lastActivity > IDLE_TIMEOUT_MS) {
-        try {
-          child.kill("SIGTERM");
-        } catch {}
-        done(reject, new Error(`codex 超过 ${Math.round(IDLE_TIMEOUT_MS / 60000)} 分钟无任何输出，已中止`));
-      }
-    }, WATCHDOG_TICK_MS);
-
-    child.stderr.on("data", (d) => {
-      lastActivity = Date.now();
-      stderrBuf = (stderrBuf + d.toString("utf8")).slice(-800);
-    });
-
-    const rl = readline.createInterface({ input: child.stdout });
-    rl.on("line", (line) => {
-      lastActivity = Date.now();
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        return;
-      }
-      switch (obj.type) {
-        case "thread.started":
-          if (obj.thread_id) resolvedThreadId = obj.thread_id;
-          break;
-        case "turn.started":
-          onStatus?.("Codex 正在思考…");
-          break;
-        case "turn.completed": {
-          const u = obj.usage || {};
-          const input = Number(u.input_tokens || 0);
-          const cached = Number(u.cached_input_tokens || 0);
-          const output = Number(u.output_tokens || 0);
-          if (input || output || cached) {
-            lastUsage = {
-              used: input + output,
-              size: getCodexContextWindow(model),
-              inputTokens: input,
-              cachedReadTokens: cached,
-              outputTokens: output,
-            };
-            onUsage?.(lastUsage);
-          }
-          break;
-        }
-        case "turn.failed":
-          failure = obj.error?.message || "Codex 本轮失败";
-          break;
-        case "error": {
-          const msg = String(obj.message || "");
-          if (/ignoring \d+ unrecognized/i.test(msg)) break;
-          if (/^Reconnecting/i.test(msg)) {
-            // Non-fatal retry notice: show as live status and remember for diagnostics.
-            lastNotice = msg;
-            onStatus?.(`Codex 正在连接模型：${msg}`);
-          } else if (msg) {
-            failure = msg;
-          }
-          break;
-        }
-        case "item.started":
-        case "item.updated":
-        case "item.completed": {
-          const item = obj.item || {};
-          const isDone = obj.type === "item.completed";
-          if (item.type === "agent_message" && typeof item.text === "string") {
-            if (isDone) {
-              messages.push(item.text);
-              onChunk?.(messages.join("\n\n"));
-            } else {
-              const combined = [...messages, item.text].join("\n\n");
-              onChunk?.(combined);
-            }
-          } else if (item.type === "command_execution") {
-            const cmd = String(item.command || "").slice(0, 80);
-            onActivity?.({
-              id: item.id || `cmd_${cmd}`,
-              title: cmd ? `执行：${cmd}` : "执行命令",
-              status: isDone ? (item.exit_code && item.exit_code !== 0 ? "failed" : "completed") : "running",
-              kind: "command",
-            });
-            onStatus?.(`Codex 正在执行：${cmd}`);
-          } else if (item.type === "file_change") {
-            const changes = Array.isArray(item.changes)
-              ? item.changes.map((c) => path.basename(c.path || "")).filter(Boolean).slice(0, 3).join(", ")
-              : "";
-            onActivity?.({
-              id: item.id || "file_change",
-              title: changes ? `修改文件：${changes}` : "修改文件",
-              status: isDone ? "completed" : "running",
-              kind: "file",
-            });
-            onStatus?.("Codex 正在修改文件…");
-          } else if (item.type === "reasoning") {
-            const rText = typeof item.text === "string"
-              ? item.text
-              : Array.isArray(item.summary)
-                ? item.summary.map((s) => (typeof s === "string" ? s : s?.text || "")).filter(Boolean).join("\n")
-                : "";
-            if (rText) {
-              reasoningItems.set(item.id || `r_${reasoningItems.size}`, rText);
-              onThought?.(Array.from(reasoningItems.values()).join("\n\n"));
-            }
-            onStatus?.("Codex 正在思考…");
-          } else if (item.type === "mcp_tool_call") {
-            onActivity?.({
-              id: item.id || `mcp_${item.tool || ""}`,
-              title: `调用工具：${item.tool || ""}`,
-              status: isDone ? "completed" : "running",
-              kind: "tool",
-            });
-            onStatus?.(`Codex 正在调用工具：${item.tool || ""}`);
-          }
-          break;
-        }
-        default:
-          break;
-      }
-    });
-
-    child.on("error", (err) => done(reject, err));
-    child.on("close", (code) => {
-      const text = messages.join("\n\n").trim();
-      if (failure && !text) {
-        done(reject, new Error(`Codex 失败：${failure}`));
-      } else if (code !== 0 && !text) {
-        const hint = lastNotice
-          ? `（最后提示：${lastNotice}。无头 codex 连不上模型后端，请在终端运行 npm run doctor 自检）`
-          : stderrBuf.trim().slice(-300);
-        done(reject, new Error(`codex 异常退出 (${code})：${hint}`));
-      } else {
-        done(resolve, {
-          threadId: resolvedThreadId,
-          text: text || "（Codex 本轮没有文字输出）",
-          usage: lastUsage,
-        });
-      }
-    });
-
-    child.stdin.on("error", () => {});
-    child.stdin.write(effectiveText);
-    child.stdin.end();
-  });
-}
-
 /**
  * Dual-agent Live Rooms: Antigravity (`agy acp`) <-> Codex (`codex exec resume`)
  * hold continuous, human-interruptible multi-turn conversations.
  */
 export class RoomManager {
-  constructor({ dataDir, onUpdate, onPermissionRequest }) {
+  constructor({ dataDir, onUpdate, onPermissionRequest, onElicitationRequest }) {
     this.roomsDir = path.join(dataDir, "rooms");
     fs.mkdirSync(this.roomsDir, { recursive: true });
     this.onUpdate = onUpdate;
     this.onPermissionRequest = onPermissionRequest;
+    this.onElicitationRequest = onElicitationRequest;
     this.rooms = new Map();
     this.runtimes = new Map(); // roomId -> { agyPeer, activeChild, stopRequested, interjections, idleTimer }
     this.lastSave = new Map();
@@ -1015,6 +272,7 @@ export class RoomManager {
       project: cwd ? path.basename(cwd) : "未归类项目",
       maxTurns: Math.min(HARD_TURN_CAP, Math.max(1, Number(maxTurns || 30))),
       firstSpeaker: firstSpeaker === "codex" ? "codex" : "antigravity",
+      allowAgentMentions: true,
       modeName,
       modeInstructions,
       status: "idle", // idle | running | paused | completed | error
@@ -1023,6 +281,10 @@ export class RoomManager {
       codexThreadId: null,
       agySessionId: null,
       turnCount: 0,
+      memory: "",
+      memoryVersion: 0,
+      seenMemoryVersion: {},
+      memoryNeedsReinject: {},
       messages: [],
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
@@ -1036,7 +298,7 @@ export class RoomManager {
     return room;
   }
 
-  interject(id, userText, { quotes = [] } = {}) {
+  async interject(id, userText, { quotes = [], steer = true } = {}) {
     const room = this.rooms.get(id);
     if (!room) throw new Error("Room not found");
     const rt = this.runtimes.get(id);
@@ -1044,6 +306,31 @@ export class RoomManager {
     const cleanQuotes = normalizeQuotes(quotes);
     const promptText = formatQuotesForPrompt(cleanQuotes) + userText;
     const msgId = `rm_${id6()}`;
+
+    // Try genuine mid-turn ACP steering first when Antigravity is currently executing
+    if (steer && rt.agyPeer?.canSteer) {
+      const steered = await rt.agyPeer.steer(
+        `[人类刚刚同轮实时插话，请立即按此调整当前任务方向]\n${promptText}`,
+      );
+      if (steered.ok) {
+        const msg = {
+          id: msgId,
+          sender: "user",
+          target: "steer",
+          text: userText,
+          queued: false,
+          steered: true,
+          createdAtMs: Date.now(),
+        };
+        if (cleanQuotes.length > 0) msg.quotes = cleanQuotes;
+        room.messages.push(msg);
+        room.updatedAtMs = Date.now();
+        this.save(room);
+        this.onUpdate?.("room_updated");
+        return { room, steered: true };
+      }
+    }
+
     rt.interjections.push({ id: msgId, text: promptText });
     const msg = {
       id: msgId,
@@ -1055,6 +342,29 @@ export class RoomManager {
     };
     if (cleanQuotes.length > 0) msg.quotes = cleanQuotes;
     room.messages.push(msg);
+    room.updatedAtMs = Date.now();
+    this.save(room);
+    this.onUpdate?.("room_updated");
+    return { room, steered: false };
+  }
+
+  updateMemory(id, content, { expectedVersion = null } = {}) {
+    const room = this.rooms.get(id);
+    if (!room) throw new Error("Room not found");
+    const curVer = Number(room.memoryVersion || 0);
+    if (expectedVersion !== null && expectedVersion !== undefined && Number(expectedVersion) !== curVer) {
+      const err = new Error(`共享记忆版本冲突（当前 v${curVer}，请刷新后再保存）`);
+      err.status = 409;
+      throw err;
+    }
+    const text = String(content || "").trim();
+    if (Buffer.byteLength(text, "utf8") > ROOM_MEMORY_MAX_BYTES) {
+      throw new Error(`共享记忆超过 ${Math.round(ROOM_MEMORY_MAX_BYTES / 1024)} KB 上限`);
+    }
+    room.memory = text;
+    room.memoryVersion = curVer + 1;
+    room.seenMemoryVersion = room.seenMemoryVersion || {};
+    room.memoryNeedsReinject = { antigravity: true, codex: true };
     room.updatedAtMs = Date.now();
     this.save(room);
     this.onUpdate?.("room_updated");
@@ -1177,6 +487,9 @@ export class RoomManager {
         room[k] = patch[k].trim();
       }
     }
+    if (typeof patch.allowAgentMentions === "boolean") {
+      room.allowAgentMentions = patch.allowAgentMentions;
+    }
     room.updatedAtMs = Date.now();
     this.save(room);
     this.onUpdate?.("room_updated");
@@ -1193,66 +506,6 @@ export class RoomManager {
         return `【${who}】${String(m.text).slice(0, 1200)}`;
       });
     return lines.length ? `\n\n[畅聊室此前对话摘要，供你恢复上下文]\n${lines.join("\n\n")}` : "";
-  }
-
-  /**
-   * Collect room messages that happened since `speaker` last spoke (e.g. when the user
-   * directly @mentioned the other agent for 1+ turns), so both agents always share
-   * continuous group-chat memory.
-   */
-  #unseenRecap(room, speaker, excludeMsgId = null) {
-    const msgs = room.messages || [];
-    let lastIdx = -1;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].sender === speaker && !msgs[i].streaming && !msgs[i].failed) {
-        lastIdx = i;
-        break;
-      }
-    }
-    const missed = msgs
-      .slice(lastIdx + 1)
-      .filter(
-        (m) =>
-          m.id !== excludeMsgId &&
-          m.sender !== "system" &&
-          !m.streaming &&
-          String(m.text || "").trim(),
-      )
-      .slice(-8);
-    if (missed.length === 0) return "";
-    const lines = missed.map((m) => {
-      const who = m.sender === "user" ? "用户" : m.sender === "codex" ? "Codex" : "Antigravity";
-      return `【${who}】${String(m.text).slice(0, 1200)}`;
-    });
-    return `[畅聊室期间新增对话，供你同步上下文]\n${lines.join("\n\n")}\n\n`;
-  }
-
-  /**
-   * Parse inline `@Codex` / `@Gemini` / `@Agy` / `@Antigravity` / `@Both` mentions
-   * in a room message so users can directly address a specific agent without switching dropdowns.
-   */
-  #parseDirectMention(userText, fallbackTarget = "both") {
-    const raw = String(userText || "").trim();
-    if (!raw) return { target: fallbackTarget, firstSpeaker: null };
-    // Match leading @mention(s) or standalone @Agent tokens
-    const leadingRe = /^(?:@(codex|gemini|agy|antigravity|both|all|双端)(?=$|[\s,，:：。.!！?？]))+/i;
-    const tokenRe = /(?:^|[\s(（\[【])@(codex|gemini|agy|antigravity|both|all|双端)(?=$|[\s,，:：。.!！?？)）\]】])/gi;
-    const tokens = [];
-    const scanText = leadingRe.test(raw) ? raw : raw;
-    let m;
-    while ((m = tokenRe.exec(scanText)) !== null) {
-      const k = m[1].toLowerCase();
-      if (k === "codex") tokens.push("codex");
-      else if (k === "gemini" || k === "agy" || k === "antigravity") tokens.push("antigravity");
-      else tokens.push("both");
-    }
-    if (tokens.length === 0) return { target: fallbackTarget, firstSpeaker: null };
-    const uniq = Array.from(new Set(tokens));
-    if (uniq.includes("both") || (uniq.includes("codex") && uniq.includes("antigravity"))) {
-      const first = tokens.find((t) => t === "codex" || t === "antigravity") || null;
-      return { target: "both", firstSpeaker: first };
-    }
-    return { target: uniq[0], firstSpeaker: uniq[0] };
   }
 
   /** Continue relaying: resumes the exact interrupted speaker if a turn was cut off, otherwise hands off to the other agent. */
@@ -1362,6 +615,7 @@ export class RoomManager {
             room.agySessionId = peer.sessionId;
             const cmd = note.trim() ? `/compact ${note.trim()}` : "/compact";
             await peer.prompt(cmd);
+            room.memoryNeedsReinject = { ...(room.memoryNeedsReinject || {}), antigravity: true };
             results.push("Antigravity：上下文已压缩");
           } catch (err) {
             results.push(`Antigravity：压缩失败（${err?.message || err}）`);
@@ -1378,6 +632,7 @@ export class RoomManager {
           const res = await compactCodexThread(room.codexThreadId, { cwd: room.cwd });
           if (res.ok) {
             if (res.usage) recordUsage("codex", res.usage);
+            room.memoryNeedsReinject = { ...(room.memoryNeedsReinject || {}), codex: true };
             results.push("Codex：上下文已压缩");
           } else {
             results.push(`Codex：${res.error || "压缩失败"}`);
@@ -1407,7 +662,15 @@ export class RoomManager {
   async startConversation(
     id,
     userText,
-    { extraTurns, target = "both", silentUser = false, chain = false, quotes = [] } = {},
+    {
+      extraTurns,
+      target = "both",
+      preferredSpeaker = null,
+      allowAgentMentions = null,
+      silentUser = false,
+      chain = false,
+      quotes = [],
+    } = {},
   ) {
     const room = this.rooms.get(id);
     if (!room) throw new Error("Room not found");
@@ -1423,11 +686,22 @@ export class RoomManager {
 
     const agyBin = findAgyBinary();
     const startTurn = room.turnCount;
-    const parsedMention = !silentUser
-      ? this.#parseDirectMention(userText, target)
-      : { target, firstSpeaker: null };
-    const effectiveTarget = parsedMention.target;
-    const isSingle = (effectiveTarget === "antigravity" || effectiveTarget === "codex") && !chain;
+    const routing = resolveRoomTurnRouting({
+      userText,
+      target,
+      preferredSpeaker,
+      allowAgentMentions,
+      room,
+      silentUser,
+      chain,
+    });
+    const { relayMode, effectiveTarget, isSingle } = routing;
+    const activeDirective =
+      relayMode === "single"
+        ? SINGLE_LOCKED_DIRECTIVE
+        : relayMode === "mention"
+          ? MENTION_ROOM_DIRECTIVE
+          : ROOM_DIRECTIVE;
     let budget = isSingle ? 1 : Math.min(HARD_TURN_CAP, Math.max(1, Number(extraTurns || room.maxTurns || 30)));
 
     const rt = this.#runtime(id);
@@ -1472,27 +746,21 @@ export class RoomManager {
     this.save(room);
     this.onUpdate?.("room_updated");
 
-    let currentSpeaker =
-      effectiveTarget === "antigravity" || effectiveTarget === "codex"
-        ? effectiveTarget
-        : parsedMention.firstSpeaker
-          ? parsedMention.firstSpeaker
-          : room.turnCount === 0
-            ? room.firstSpeaker
-            : (() => {
-                const last = [...room.messages].reverse().find((m) => m.sender === "codex" || m.sender === "antigravity");
-                return last?.sender === "codex" ? "antigravity" : "codex";
-              })();
+    let currentSpeaker = routing.firstSpeaker;
 
     const modeBlock =
       room.modeInstructions && room.turnCount === 0 ? `\n\n[协作模式：${room.modeName}]\n${room.modeInstructions}` : "";
     const quotePrefix = formatQuotesForPrompt(cleanQuotes);
-    const unseenPrefix = !silentUser ? this.#unseenRecap(room, currentSpeaker, userMsgId) : "";
+    const ctxDelta = !silentUser
+      ? buildRoomContextPrefix({ room, speaker: currentSpeaker, excludeMsgId: userMsgId })
+      : { prefix: "", injectedMemoryVersion: null };
+    const unseenPrefix = ctxDelta.prefix;
     const isSlashCmd = /^\s*\/[a-z0-9_-]+(?:\s|$)/i.test(userText || "");
     const titleDirective = room.autoTitle && room.turnCount === 0 ? AUTO_TITLE_DIRECTIVE : "";
     let pendingInput = isSlashCmd
-      ? `${userText.trim()}${quotePrefix ? `\n\n${quotePrefix.trim()}` : ""}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}${titleDirective}`
-      : `${unseenPrefix}${quotePrefix}${userText}${carriedBlock}${modeBlock}\n\n${ROOM_DIRECTIVE}${titleDirective}`;
+      ? `${userText.trim()}${quotePrefix ? `\n\n${quotePrefix.trim()}` : ""}${carriedBlock}${modeBlock}\n\n${activeDirective}${titleDirective}`
+      : `${unseenPrefix}${quotePrefix}${userText}${carriedBlock}${modeBlock}\n\n${activeDirective}${titleDirective}`;
+    let pendingInjectedMemVer = ctxDelta.injectedMemoryVersion;
     let draft = null;
 
     try {
@@ -1617,7 +885,12 @@ export class RoomManager {
               cwd: room.cwd,
               agyBin,
               resumeSessionId: room.agySessionId,
+              skipPermissions: room.agyMode === "dangerously-skip-permissions",
               onPermission: (params) => (this.onPermissionRequest ? this.onPermissionRequest({ room, params }) : true),
+              onElicitation: (params) =>
+                this.onElicitationRequest
+                  ? this.onElicitationRequest({ scope: "room", scopeId: room.id, title: room.title, params })
+                  : { action: "cancel" },
               onExit: () => {
                 if (rt.agyPeer && !rt.agyPeer.ready) rt.agyPeer = null;
               },
@@ -1659,6 +932,15 @@ export class RoomManager {
           if (realAgy && realAgy.used > 0) recordUsage("antigravity", realAgy);
         }
 
+        // Mark shared memory version delivered to this speaker
+        if (pendingInjectedMemVer !== null) {
+          room.seenMemoryVersion = { ...(room.seenMemoryVersion || {}), [currentSpeaker]: pendingInjectedMemVer };
+          if (room.memoryNeedsReinject?.[currentSpeaker]) {
+            room.memoryNeedsReinject = { ...room.memoryNeedsReinject, [currentSpeaker]: false };
+          }
+          pendingInjectedMemVer = null;
+        }
+
         // Stage 2: extract agent-refined [TITLE: ...] on Turn 1 and strip tag before showing/handing off
         if (room.autoTitle && room.turnCount === 0) {
           const { title: extractedTitle, cleanedText } = extractAutoTitle(replyText);
@@ -1671,18 +953,37 @@ export class RoomManager {
           room.autoTitle = false;
         }
 
-        draft.text = replyText;
-        draft.statusText = undefined;
-        draft.streaming = false;
-        room.pendingResume = null;
-        room.turnCount += 1;
-        room.updatedAtMs = Date.now();
-        this.save(room);
-        this.onUpdate?.("room_updated");
+        // Silent protocol: [[NO_REPLY]] suppresses noise or halts automatic downstream relay
+        const silent = parseSilentDirective(replyText);
+        let turnStoppedDone = false;
+        if (silent.pureSilent) {
+          const idx = room.messages.indexOf(draft);
+          if (idx >= 0) room.messages.splice(idx, 1);
+          draft = null;
+          room.pendingResume = null;
+          room.turnCount += 1;
+          room.updatedAtMs = Date.now();
+          this.save(room);
+          this.onUpdate?.("room_updated");
+          if (rt.interjections.length === 0) break;
+        } else {
+          const doneCheck = stripDoneMarker(silent.cleanedText);
+          turnStoppedDone = doneCheck.hasDone;
+          replyText = doneCheck.cleanedText;
+          draft.text = replyText;
+          if (turnStoppedDone) draft.stopReason = "done";
+          draft.statusText = undefined;
+          draft.streaming = false;
+          room.pendingResume = null;
+          room.turnCount += 1;
+          room.updatedAtMs = Date.now();
+          this.save(room);
+          this.onUpdate?.("room_updated");
+        }
 
         if (rt.stopRequested) break;
 
-        // ALWAYS honor queued live human interjections BEFORE stopping on [DONE] or single-agent mode!
+        // ALWAYS honor queued live human interjections BEFORE stopping on [DONE], [[NO_REPLY]] or single-agent mode!
         if (rt.interjections.length > 0) {
           const drained = rt.interjections.splice(0);
           const drainedIds = new Set(
@@ -1695,42 +996,63 @@ export class RoomManager {
           const fromLabel = currentSpeaker === "codex" ? "Codex" : "Antigravity";
           const interjectBlock = `[人类刚刚实时插话，请优先按此回应并调整方向]\n${queued.map((t) => `- ${t}`).join("\n")}`;
           if (isSingle) {
-            pendingInput = `${interjectBlock}\n\n${ROOM_DIRECTIVE}`;
+            pendingInput = `${interjectBlock}\n\n${activeDirective}`;
             // Keep same speaker in single-agent mode and grant an extra turn in budget
             budget += 1;
           } else {
-            pendingInput = `[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${replyText}\n\n${interjectBlock}\n\n请继续基于以上内容推进协作。\n\n${ROOM_DIRECTIVE}`;
-            currentSpeaker = currentSpeaker === "codex" ? "antigravity" : "codex";
+            const cappedReply = capRoomMessageText(replyText).text;
+            const nextSpeaker = currentSpeaker === "codex" ? "antigravity" : "codex";
+            const memCheck = buildRoomContextPrefix({ room, speaker: nextSpeaker, excludeMsgId: draft?.id });
+            pendingInjectedMemVer = memCheck.injectedMemoryVersion;
+            const memPrefix = memCheck.injectedMemoryVersion !== null ? memCheck.prefix : "";
+            pendingInput = `${memPrefix}[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${cappedReply}\n\n${interjectBlock}\n\n请继续基于以上内容推进协作。\n\n${activeDirective}`;
+            currentSpeaker = nextSpeaker;
             if (room.turnCount - startTurn >= budget) budget += 1;
           }
           continue;
         }
 
-        if (/^\s*\[DONE\]\s*$/im.test(replyText) || /\[DONE\]\s*$/.test(replyText)) {
-          const who = currentSpeaker === "codex" ? "Codex" : "Antigravity";
-          room.messages.push({
-            id: `rm_${id6()}`,
-            sender: "system",
-            text: isSingle
-              ? `${who} 标记 [DONE]：本轮回复已完成。你可随时继续提问或点「继续接力」。`
-              : `${who} 标记 [DONE]：双方已自主完成本阶段协作。你可随时继续插话。`,
-            createdAtMs: Date.now(),
-          });
+        if (silent.stopRelay) {
+          break;
+        }
+
+        if (turnStoppedDone) {
+          if (!isSingle && relayMode === "both") {
+            const who = currentSpeaker === "codex" ? "Codex" : "Antigravity";
+            room.messages.push({
+              id: `rm_${id6()}`,
+              sender: "system",
+              text: `${who} 结束了本阶段自动接力。你可随时继续插话。`,
+              createdAtMs: Date.now(),
+            });
+          }
           break;
         }
 
         if (isSingle) break;
 
-        // Hand off to the other agent
+        // Determine next speaker:
+        // - `mention` (`@ 协作`): ONLY wake teammate when explicitly `@mentioned` outside code blocks!
+        // - `both` (`双端接力`): ping-pong to the other agent (or explicit `@mention` target).
+        const mentionedNext = resolveAgentRelayTarget(replyText, currentSpeaker);
+        if (relayMode === "mention" && !mentionedNext) {
+          break;
+        }
         const fromLabel = currentSpeaker === "codex" ? "Codex" : "Antigravity";
-        pendingInput = `[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${replyText}\n\n请继续基于以上内容推进协作。\n\n${ROOM_DIRECTIVE}`;
-        currentSpeaker = currentSpeaker === "codex" ? "antigravity" : "codex";
+        const nextSpeaker = mentionedNext || (currentSpeaker === "codex" ? "antigravity" : "codex");
+        const cappedReply = capRoomMessageText(replyText).text;
+        const memCheck = buildRoomContextPrefix({ room, speaker: nextSpeaker, excludeMsgId: draft?.id });
+        pendingInjectedMemVer = memCheck.injectedMemoryVersion;
+        const memPrefix = memCheck.injectedMemoryVersion !== null ? memCheck.prefix : "";
+        pendingInput = `${memPrefix}[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${cappedReply}\n\n请继续基于以上内容推进协作。\n\n${activeDirective}`;
+        currentSpeaker = nextSpeaker;
       }
 
       if (this.rooms.has(id)) {
         room.status = rt.stopRequested ? "paused" : "completed";
         const doneNow = room.turnCount - startTurn;
-        if (!isSingle && !rt.stopRequested && doneNow >= budget && !/\[DONE\]/.test(room.messages.at(-1)?.text || "")) {
+        const lastAgentMsg = [...room.messages].reverse().find((m) => m.sender !== "system");
+        if (!isSingle && relayMode === "both" && !rt.stopRequested && doneNow >= budget && lastAgentMsg?.stopReason !== "done") {
           room.messages.push({
             id: `rm_${id6()}`,
             sender: "system",

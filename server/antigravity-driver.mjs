@@ -176,6 +176,13 @@ export function isAntigravityNativeRunning(conversationId) {
   return Boolean(nativeLiveTurns.get(conversationId)?.running);
 }
 
+export function closeAntigravityNativePeer(conversationId) {
+  const entry = nativePeers.get(conversationId);
+  if (!entry) return;
+  try { entry.peer.stop(); } catch {}
+  nativePeers.delete(conversationId);
+}
+
 export function shutdownAntigravityNativePeers() {
   for (const [, entry] of nativePeers.entries()) {
     try { entry.peer.stop(); } catch {}
@@ -199,8 +206,10 @@ export async function sendAntigravityNativeMessage({
   effort = "",
   mode = "",
   quotes = [],
+  steer = false,
   onStream,
   onPermission,
+  onElicitation,
   onDone,
 }) {
   const agyBin = findAgyBinary();
@@ -233,6 +242,22 @@ export async function sendAntigravityNativeMessage({
 
   const existingLive = nativeLiveTurns.get(conversationId);
   if (existingLive?.running) {
+    const activeEntry = nativePeers.get(conversationId);
+    if (steer && activeEntry?.peer?.canSteer) {
+      const steered = await activeEntry.peer.steer(text);
+      if (steered.ok) {
+        existingLive.statusText = "已同轮插话，正在调整方向…";
+        onStream?.(existingLive);
+        return {
+          ok: true,
+          delivered: true,
+          steered: true,
+          method: steered.method,
+          appDataDir: loc.appDataDir,
+          source: loc.source,
+        };
+      }
+    }
     return {
       ok: false,
       delivered: false,
@@ -313,6 +338,9 @@ export async function sendAntigravityNativeMessage({
       if (st) live.statusText = st;
       onStream?.(live);
     },
+    onElicitation: onElicitation
+      ? (params) => onElicitation(params, { conversationId, appDataDir: loc.appDataDir })
+      : undefined,
   };
 
   if (!entry) {
@@ -323,6 +351,7 @@ export async function sendAntigravityNativeMessage({
       resumeSessionId: conversationId,
       allowNewFallback: false,
       inRoom: false,
+      skipPermissions: mode === "dangerously-skip-permissions",
       ...callbacks,
       onPermission: onPermission
         ? (params) => onPermission(params, { conversationId, appDataDir: loc.appDataDir })
@@ -764,6 +793,7 @@ export async function startAntigravitySession({
   appDataDir = "",
   onStream,
   onPermission,
+  onElicitation,
   onDone,
 }) {
   const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
@@ -827,6 +857,7 @@ export async function startAntigravitySession({
     appDataDir: targetAppDataDir,
     allowNewFallback: true,
     inRoom: false,
+    skipPermissions: mode === "dangerously-skip-permissions",
   });
 
   try {
@@ -855,6 +886,7 @@ export async function startAntigravitySession({
         mode,
         onStream,
         onPermission,
+        onElicitation,
         onDone,
       });
     }

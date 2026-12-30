@@ -67,7 +67,9 @@ async function startServer(extraEnv = {}, prepare) {
     try {
       proc.kill("SIGTERM");
     } catch {}
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {}
   };
   return { base, dataDir, modeFile, argsFile, api, post, rooms, room, waitRoom, stop, log: () => log };
 }
@@ -95,7 +97,10 @@ await test("1. relay: agy -> codex, codex [DONE] ends loop; agy launched with is
     assert.equal(r.turnCount, 2);
     assert.match(texts(r, "antigravity")[0], /AGY#1 got: .*hello-room/);
     assert.match(texts(r, "codex")[0], /CODEX\(.*\) got: .*AGY#1 got/, "agy reply must be handed to codex");
-    assert.ok(r.messages.some((m) => m.sender === "system" && /DONE/.test(m.text)), "DONE note");
+    const codexReply = r.messages.find((m) => m.sender === "codex");
+    assert.equal(codexReply?.stopReason, "done", "structured stopReason recorded on codex turn");
+    assert.ok(!/\[DONE\]\s*$/.test(codexReply?.text || ""), "trailing [DONE] marker stripped from displayed text");
+    assert.ok(r.messages.some((m) => m.sender === "system" && /自动接力/.test(m.text)), "relay end system note");
     assert.ok(r.messages.every((m) => !m.streaming), "no stuck streaming drafts");
     assert.equal(r.codexThreadId, "fake-codex-thread");
     const launched = fs.readFileSync(s.argsFile, "utf8");

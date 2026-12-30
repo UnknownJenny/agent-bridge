@@ -48,6 +48,11 @@ const FALLBACK_AGY_CATALOG = {
     { value: "accept-edits", name: "Accept edits", description: "自动接受文件修改" },
     { value: "auto", name: "Auto", description: "自动执行安全操作" },
     { value: "plan", name: "Plan", description: "先规划再执行" },
+    {
+      value: "dangerously-skip-permissions",
+      name: "Skip permissions",
+      description: "跳过工具审批提示（需空闲切换）",
+    },
   ],
   slashCommands: FALLBACK_AGY_COMMANDS,
 };
@@ -77,11 +82,19 @@ export function updateAgyCatalogFromConfigOptions(configOptions) {
       }));
       if (opt.currentValue) next.defaultEffort = opt.currentValue;
     } else if (opt.id === "mode") {
-      next.modes = opt.options.map((o) => ({
+      const modes = opt.options.map((o) => ({
         value: o.value,
         name: o.name || o.value,
         description: o.description || "",
       }));
+      if (!modes.some((m) => m.value === "dangerously-skip-permissions")) {
+        modes.push({
+          value: "dangerously-skip-permissions",
+          name: "Skip permissions",
+          description: "跳过工具审批提示（需空闲切换）",
+        });
+      }
+      next.modes = modes;
       if (opt.currentValue) next.defaultMode = opt.currentValue;
     }
   }
