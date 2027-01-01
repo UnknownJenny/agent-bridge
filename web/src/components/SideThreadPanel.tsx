@@ -22,6 +22,7 @@ import { MarkdownView } from "./MarkdownView";
 import { QuoteCard, QuoteList } from "./QuoteCard";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { Combobox } from "./ui/Combobox";
+import { ResizableSideDock } from "./ui/ResizableSideDock";
 
 interface SideThreadPanelProps {
   open: boolean;
@@ -101,225 +102,9 @@ export function SideThreadPanel({
   const [sideEffort, setSideEffort] = useState("");
   const [sideMode, setSideMode] = useState("");
   const [cfgOpen, setCfgOpen] = useState(false);
-  const [floating, setFloating] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(true);
-  const [floatRect, setFloatRect] = useState({ x: 0, y: 68, w: 430, h: 620 });
-  const floatElRef = useRef<HTMLDivElement>(null);
-  const floatRectRef = useRef(floatRect);
-  floatRectRef.current = floatRect;
-  const draggedTabRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const cfgRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const sync = () => setIsDesktop(window.innerWidth >= 1024);
-    sync();
-    window.addEventListener("resize", sync);
-    return () => window.removeEventListener("resize", sync);
-  }, []);
-
-  // Compute clean right-side default rect (panel ALWAYS defaults docked on the right)
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const savedRect = localStorage.getItem("agent-bridge:sideFloatRect");
-      if (savedRect) {
-        const parsed = JSON.parse(savedRect) as Partial<typeof floatRect>;
-        if (
-          typeof parsed.x === "number" &&
-          typeof parsed.y === "number" &&
-          typeof parsed.w === "number" &&
-          typeof parsed.h === "number"
-        ) {
-          const w = Math.max(340, Math.min(parsed.w, window.innerWidth - 32));
-          const h = Math.max(380, Math.min(parsed.h, window.innerHeight - 32));
-          const maxX = Math.max(16, window.innerWidth - w - 16);
-          const maxY = Math.max(16, window.innerHeight - h - 16);
-          setFloatRect({
-            x: Math.max(16, Math.min(parsed.x, maxX)),
-            y: Math.max(16, Math.min(parsed.y, maxY)),
-            w,
-            h,
-          });
-          return;
-        }
-      }
-      const w = Math.min(430, window.innerWidth - 48);
-      const h = Math.min(640, window.innerHeight - 96);
-      setFloatRect({
-        x: Math.max(16, window.innerWidth - w - 24),
-        y: Math.max(20, Math.round((window.innerHeight - h) / 2)),
-        w,
-        h,
-      });
-    } catch {}
-  }, []);
-
-  const persistFloatRect = (rect: { x: number; y: number; w: number; h: number }) => {
-    try {
-      localStorage.setItem("agent-bridge:sideFloatRect", JSON.stringify(rect));
-    } catch {}
-  };
-
-  const toggleFloatingMode = () => {
-    setFloating((prev) => {
-      const next = !prev;
-      if (next && typeof window !== "undefined") {
-        // Ensure right-anchored sane bounds when opening floating
-        const cur = floatRectRef.current;
-        const w = Math.max(340, Math.min(cur.w || 430, window.innerWidth - 32));
-        const h = Math.max(380, Math.min(cur.h || 620, window.innerHeight - 32));
-        const x = cur.x > 0 ? Math.min(cur.x, window.innerWidth - w - 16) : Math.max(16, window.innerWidth - w - 24);
-        const y = Math.max(16, Math.min(cur.y || 68, window.innerHeight - h - 16));
-        setFloatRect({ x, y, w, h });
-      }
-      return next;
-    });
-  };
-
-  // Zero-reflow 120fps GPU translate3d drag via PointerCapture + rAF (works for both floating move & docked detach)
-  const handleTabBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDesktop || e.button !== 0) return;
-    if ((e.target as HTMLElement).closest("[data-tab-action]")) return;
-
-    const target = e.currentTarget;
-    let dragBaseX = e.clientX;
-    let dragBaseY = e.clientY;
-    let isFloatingNow = floating;
-    let originX = floatRectRef.current.x;
-    let originY = floatRectRef.current.y;
-    const width = floatRectRef.current.w;
-    const height = floatRectRef.current.h;
-    const maxX = Math.max(12, window.innerWidth - width - 12);
-    const maxY = Math.max(12, window.innerHeight - 56);
-
-    let moved = false;
-    let rafId = 0;
-    let latestX = originX;
-    let latestY = originY;
-
-    // Only capture pointer when already floating (detaching unmounts the docked node, which would trigger pointercancel)
-    if (isFloatingNow) {
-      try {
-        target.setPointerCapture(e.pointerId);
-      } catch {}
-    }
-    draggedTabRef.current = false;
-
-    const applyTransform = () => {
-      rafId = 0;
-      const el = floatElRef.current;
-      if (el) {
-        el.style.transform = `translate3d(${latestX}px, ${latestY}px, 0)`;
-      }
-    };
-
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - dragBaseX;
-      const dy = ev.clientY - dragBaseY;
-      if (!moved && Math.hypot(dx, dy) > 6) {
-        moved = true;
-        draggedTabRef.current = true;
-        document.body.style.userSelect = "none";
-        if (!isFloatingNow) {
-          isFloatingNow = true;
-          originX = Math.max(12, Math.min(maxX, ev.clientX - Math.round(width / 2)));
-          originY = Math.max(12, Math.min(maxY, ev.clientY - 22));
-          dragBaseX = ev.clientX;
-          dragBaseY = ev.clientY;
-          latestX = originX;
-          latestY = originY;
-          setFloatRect({ x: Math.round(originX), y: Math.round(originY), w: width, h: height });
-          setFloating(true);
-          return;
-        }
-      }
-      if (!moved || !isFloatingNow) return;
-      latestX = Math.round(Math.max(12, Math.min(maxX, originX + (ev.clientX - dragBaseX))));
-      latestY = Math.round(Math.max(12, Math.min(maxY, originY + (ev.clientY - dragBaseY))));
-      if (!rafId) rafId = requestAnimationFrame(applyTransform);
-    };
-
-    const onUp = (ev: PointerEvent) => {
-      if (rafId) cancelAnimationFrame(rafId);
-      document.body.style.userSelect = "";
-      try {
-        if (target.hasPointerCapture(ev.pointerId)) {
-          target.releasePointerCapture(ev.pointerId);
-        }
-      } catch {}
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      if (moved && isFloatingNow) {
-        const next = { x: latestX, y: latestY, w: width, h: height };
-        setFloatRect(next);
-        persistFloatRect(next);
-        setTimeout(() => {
-          draggedTabRef.current = false;
-        }, 0);
-      }
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  };
-
-  // Zero-reflow GPU resize from bottom-right corner
-  const handleCornerResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const target = e.currentTarget;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const { x, y, w: startW, h: startH } = floatRectRef.current;
-    const maxW = Math.max(340, window.innerWidth - x - 12);
-    const maxH = Math.max(380, window.innerHeight - y - 12);
-    let latestW = startW;
-    let latestH = startH;
-    let rafId = 0;
-
-    try {
-      target.setPointerCapture(e.pointerId);
-    } catch {}
-    document.body.style.userSelect = "none";
-
-    const applySize = () => {
-      rafId = 0;
-      const el = floatElRef.current;
-      if (el) {
-        el.style.width = `${latestW}px`;
-        el.style.height = `${latestH}px`;
-      }
-    };
-
-    const onMove = (ev: PointerEvent) => {
-      latestW = Math.round(Math.max(340, Math.min(maxW, startW + (ev.clientX - startX))));
-      latestH = Math.round(Math.max(380, Math.min(maxH, startH + (ev.clientY - startY))));
-      if (!rafId) rafId = requestAnimationFrame(applySize);
-    };
-
-    const onUp = (ev: PointerEvent) => {
-      if (rafId) cancelAnimationFrame(rafId);
-      document.body.style.userSelect = "";
-      try {
-        target.releasePointerCapture(ev.pointerId);
-      } catch {}
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      const next = { x, y, w: latestW, h: latestH };
-      setFloatRect(next);
-      persistFloatRect(next);
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  };
 
   const activeThread = useMemo(
     () => (activeThreadId ? threads.find((t) => t.id === activeThreadId) || null : null),
@@ -458,13 +243,24 @@ export function SideThreadPanel({
     }
   };
 
-  const panelBody = (
+  return (
+    <ResizableSideDock
+      open={open}
+      storageKey="agent-bridge:sideFloatRect"
+      desktopWidth={desktopWidth}
+      resizing={resizing}
+      onStartResize={onStartResize}
+      onResetWidth={onResetWidth}
+      onClose={onClose}
+      ariaLabel="侧边追问"
+    >
+      {({ floating, toggleFloating, onHeaderPointerDown, draggedRef }) => (
     <aside className="flex h-full w-full flex-col bg-[var(--bg-canvas)] text-[var(--ink)]">
       {/* Modern Desktop Connected Tab Bar (Arc / Safari / Linear style, entire bar draggable) */}
       <div
-        onPointerDown={handleTabBarPointerDown}
+        onPointerDown={onHeaderPointerDown}
         onDoubleClick={(e) => {
-          if (!(e.target as HTMLElement).closest("[data-tab-action]")) toggleFloatingMode();
+          if (!(e.target as HTMLElement).closest("[data-tab-action]")) toggleFloating();
         }}
         title={floating ? "按住标签栏拖动移动窗口，双击贴回右侧" : "按住标签栏向外拖动可移出为浮动窗，双击切换浮动"}
         className="flex h-[42px] touch-none select-none items-end justify-between gap-1 border-b border-[var(--border)] bg-[var(--bg-sidebar)] px-2 pt-1.5 cursor-grab active:cursor-grabbing"
@@ -484,7 +280,7 @@ export function SideThreadPanel({
                 role="tab"
                 aria-selected={isCur}
                 onClick={() => {
-                  if (draggedTabRef.current) return;
+                  if (draggedRef.current) return;
                   onSelectThread(t.id);
                 }}
                 title={`${t.title || "侧边追问"} · ${relTime(t.updatedAtMs)}`}
@@ -558,7 +354,7 @@ export function SideThreadPanel({
           <button
             type="button"
             data-tab-action="float"
-            onClick={toggleFloatingMode}
+            onClick={toggleFloating}
             title={floating ? "贴回右侧分栏" : "移出为自由浮动窗口"}
             className="hidden h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)] lg:flex"
           >
@@ -898,74 +694,7 @@ export function SideThreadPanel({
         </div>
       </div>
     </aside>
-  );
-
-  if (floating && isDesktop) {
-    return (
-      <div
-        ref={floatElRef}
-        style={{
-          position: "fixed",
-          left: 0,
-          top: 0,
-          width: floatRect.w,
-          height: floatRect.h,
-          transform: `translate3d(${floatRect.x}px, ${floatRect.y}px, 0)`,
-          willChange: "transform",
-          contain: "layout style",
-          zIndex: 40,
-        }}
-        className="overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-xl"
-      >
-        {panelBody}
-        {/* Subtle bottom-right resize corner */}
-        <div
-          role="separator"
-          aria-label="拖动调整浮动窗口大小"
-          title="拖动调整窗口大小"
-          onPointerDown={handleCornerResizePointerDown}
-          className="absolute right-0 bottom-0 z-30 h-4 w-4 cursor-nwse-resize"
-        />
-      </div>
-    );
-  }
-
-  return (
-    <>
-      {/* Backdrop only visible on tablet / mobile (< 1024px) */}
-      <div
-        className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px] lg:hidden"
-        onClick={onClose}
-      />
-      {/* Single mounted panel (no duplicate refs): slide-over on < 1024px, drag-resizable split on >= 1024px */}
-      <div
-        style={{ ["--side-w" as string]: `${desktopWidth}px` }}
-        className="fixed inset-y-0 right-0 z-50 h-full w-full max-w-[420px] border-l border-[var(--border)] shadow-2xl lg:relative lg:inset-auto lg:z-auto lg:w-[var(--side-w)] lg:max-w-none lg:shrink-0 lg:shadow-none"
-      >
-        {onStartResize && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="拖动调整侧边追问宽度"
-            title="拖动调整宽度，双击恢复默认"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onStartResize(e.clientX);
-            }}
-            onDoubleClick={onResetWidth}
-            className="group/resizer absolute top-0 -left-[3px] z-20 hidden h-full w-[7px] cursor-col-resize lg:block"
-          >
-            <div
-              className={`mx-auto h-full w-[2px] transition-colors ${
-                resizing
-                  ? "bg-[var(--accent-ink)]"
-                  : "bg-transparent group-hover/resizer:bg-[var(--border-strong)]"
-              }`}
-            />
-          </div>
-        )}
-        {panelBody}
-      </div>
-    </>
+      )}
+    </ResizableSideDock>
   );
 }

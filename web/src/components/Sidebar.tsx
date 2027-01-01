@@ -477,12 +477,12 @@ export function Sidebar({
       <div className="flex flex-col gap-3.5 px-4 pt-5 pb-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                connected ? "bg-[var(--ink)]" : "bg-[var(--danger)]"
-              }`}
-              title={connected ? "本地服务在线" : "连接断开"}
-            />
+            {!connected && (
+              <span
+                className="h-2 w-2 shrink-0 rounded-full bg-[var(--danger)]"
+                title="连接断开"
+              />
+            )}
             <span className="truncate text-[16px] font-bold tracking-[-0.02em] text-[var(--ink)]">
               Agent Bridge
             </span>
@@ -1209,12 +1209,12 @@ export function Sidebar({
       )}
 
       {/* Compact Dual Quota Strip (Codex & Agy remaining %) */}
-      <div className="border-t border-[var(--border)] px-3 pt-2.5 pb-1.5">
+      <div className="border-t border-[var(--border)] px-3 pt-2.5 pb-2.5">
         <QuotaStrip quota={quota} compact onRefreshed={onRefresh} onToast={onToast} />
       </div>
 
-      {/* Unified Minimal Sidebar Footer */}
-      <div className="flex items-center gap-2 px-3 pt-1 pb-3">
+      {/* Footer actions moved to far-left ActivityRail on desktop; keep only on narrow viewports */}
+      <div className="flex items-center gap-2 px-3 pt-1 pb-3 md:hidden">
         <button
           type="button"
           onClick={onOpenRemote}

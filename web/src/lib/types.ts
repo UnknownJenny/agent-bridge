@@ -130,7 +130,26 @@ export interface BridgeRoom {
   modeName?: string;
   modeInstructions?: string;
   memory?: string;
+  memoryMode?: "on_change" | "every_turn";
   memoryVersion?: number;
+  agentIdentities?: Record<string, RoomAgentIdentity>;
+  identityVersion?: number;
+  plan?: {
+    items: Array<{
+      content: string;
+      status: "pending" | "in_progress" | "completed";
+      priority?: string;
+    }>;
+    source?: "antigravity" | "codex";
+    updatedAtMs?: number;
+  } | null;
+  lastAudit?: {
+    verdict: "PASS" | "WARN" | "BLOCK";
+    auditor: "antigravity" | "codex";
+    summary: string;
+    turnCount?: number;
+    createdAtMs?: number;
+  } | null;
   agyModel?: string;
   agyEffort?: string;
   agyMode?: string;
@@ -380,6 +399,36 @@ export interface WorkspaceFileResponse {
   error?: string;
 }
 
+export interface RoomAgentIdentity {
+  id?: string;
+  name: string;
+  summary?: string;
+  instructions: string;
+}
+
+export interface AgentPersona {
+  id: string;
+  name: string;
+  agent: "antigravity" | "codex" | "any";
+  summary?: string;
+  instructions: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+  builtin?: boolean;
+  updatedAtMs?: number;
+}
+
+export interface TeamPreset {
+  id: string;
+  name: string;
+  summary?: string;
+  assignments: Record<string, string>;
+  allowAgentMentions?: boolean;
+  builtin?: boolean;
+  updatedAtMs?: number;
+}
+
 export interface BridgeState {
   nowMs?: number;
   activeModeId: string;
@@ -397,6 +446,8 @@ export interface BridgeState {
   pendingApprovals: BridgeMessage[];
   pendingElicitations?: PendingElicitation[];
   handoffs?: Record<string, HandoffRecord>;
+  personas?: AgentPersona[];
+  teams?: TeamPreset[];
   recentMessages: BridgeMessage[];
   acpCapabilities?: {
     agyAvailable: boolean;

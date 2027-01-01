@@ -20,8 +20,11 @@ import {
   fetchTranscript,
   postJson,
   stopNativeSession,
+  updateRoomIdentitiesApi,
 } from "@/lib/api";
+import { ActivityRail, type AppViewMode } from "./ActivityRail";
 import { Sidebar } from "./Sidebar";
+import { StudioView } from "./StudioView";
 import { MessageStream } from "./MessageStream";
 import { Composer } from "./Composer";
 import { MoreDrawer } from "./MorePopover";
@@ -32,6 +35,7 @@ import { HiddenProjectsModal } from "./HiddenProjectsModal";
 import { SideThreadPanel } from "./SideThreadPanel";
 import { GitDiffPanel } from "./GitDiffPanel";
 import { FilePreviewModal } from "./FilePreviewModal";
+import { FreshHandoffModal, PinnedRulesModal, RoomAuditModal } from "./RoomToolsModals";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { PromptDialog } from "./ui/PromptDialog";
 import { Toast } from "./ui/Toast";
@@ -60,11 +64,13 @@ export function Workbench() {
     Record<string, { model?: string; effort?: string; mode?: string }>
   >({});
 
+  const [appViewMode, setAppViewMode] = useState<AppViewMode>("chat");
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(268);
-  const [sideWidth, setSideWidth] = useState(410);
+  const [sideWidth, setSideWidth] = useState(380);
   const [draggingEdge, setDraggingEdge] = useState<"left" | "right" | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [roomToolModal, setRoomToolModal] = useState<"rules" | "audit" | "fresh" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [newModal, setNewModal] = useState<{
@@ -151,7 +157,7 @@ export function Workbench() {
       const sw = parseInt(localStorage.getItem("agent-bridge:sidebarWidth") || "", 10);
       if (sw >= 220 && sw <= 480) setSidebarWidth(sw);
       const rw = parseInt(localStorage.getItem("agent-bridge:sideWidth") || "", 10);
-      if (rw >= 320 && rw <= 640) setSideWidth(rw);
+      if (rw >= 280 && rw <= 780) setSideWidth(rw);
       const rtRaw = localStorage.getItem("agent-bridge:roomTargets");
       if (rtRaw) {
         const parsed = JSON.parse(rtRaw);
@@ -223,7 +229,8 @@ export function Workbench() {
           latest = Math.max(220, Math.min(480, Math.round(startW + dx)));
           setSidebarWidth(latest);
         } else {
-          latest = Math.max(320, Math.min(640, Math.round(startW - dx)));
+          const maxRight = Math.min(780, Math.max(420, Math.round(window.innerWidth * 0.65)));
+          latest = Math.max(280, Math.min(maxRight, Math.round(startW - dx)));
           setSideWidth(latest);
         }
       };
@@ -752,6 +759,16 @@ export function Workbench() {
         />
       </div>
 
+      {/* FAR-LEFT 52px ACTIVITY RAIL (Desktop: Chat vs Studio + Bottom QR & Settings) */}
+      <ActivityRail
+        mode={appViewMode}
+        connected={connected}
+        waitingCount={rooms.filter((r) => r.waitingHuman).length}
+        onModeChange={setAppViewMode}
+        onOpenRemote={() => setRemoteOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
       {/* DESKTOP LEFT SIDEBAR (collapsible + drag-resizable) */}
       {!sidebarHidden && (
         <div
@@ -769,8 +786,14 @@ export function Workbench() {
             filter={filter}
             uiStyle={uiStyle}
             onFilterChange={setFilter}
-            onSelectRoom={selectRoom}
-            onSelectPeer={selectPeer}
+            onSelectRoom={(id) => {
+              setAppViewMode("chat");
+              selectRoom(id);
+            }}
+            onSelectPeer={(id, peerObj) => {
+              setAppViewMode("chat");
+              selectPeer(id, peerObj);
+            }}
             onNewModal={(opts) => setNewModal({ open: true, ...opts })}
             onDeleteRoom={handleDeleteRoom}
             onDeletePeer={(p) => setPendingDeletePeer(p)}
@@ -811,11 +834,32 @@ export function Workbench() {
         </div>
       )}
 
-      {/* MAIN CONVERSATION STAGE (Desktop always; Mobile when in detail screen) */}
+      {/* STUDIO MODE CANVAS (Agent Identities & Team Presets) */}
+      {appViewMode === "studio" && (
+        <div className="hidden min-w-0 flex-1 overflow-hidden md:flex">
+          <StudioView
+            personas={state?.personas || []}
+            teams={state?.teams || []}
+            peers={peers}
+            defaultWorkspaceDir={state?.defaultWorkspaceDir}
+            modelCatalog={state?.modelCatalog}
+            onRefresh={refreshNow}
+            onRoomLaunched={(roomId) => {
+              setAppViewMode("chat");
+              selectRoom(roomId);
+            }}
+            onToast={showToast}
+          />
+        </div>
+      )}
+
+      {/* MAIN CONVERSATION STAGE (Desktop when in chat mode; Mobile when in detail screen) */}
       <main
         className={`flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] ${
-          mobileScreen === "home" ? "hidden md:flex" : "flex"
-        }`}
+          mobileScreen === "home"
+            ? "hidden"
+            : ""
+        } ${appViewMode === "studio" ? "md:hidden" : "md:flex"}`}
       >
         {/* Ultra-Minimal Single-Row Header */}
         <header className="workbench-header flex w-full min-w-0 items-center justify-between gap-3 overflow-hidden border-b border-[var(--border)] px-4 py-3.5 md:px-10">
@@ -876,13 +920,24 @@ export function Workbench() {
                 <button
                   type="button"
                   onClick={() => setCenterView("overview")}
-                  className={`rounded-full px-3 py-1 transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition ${
                     centerView === "overview"
                       ? "bg-[var(--bg-surface)] font-semibold text-[var(--ink)] shadow-2xs"
                       : "text-[var(--muted)]"
                   }`}
                 >
-                  总览
+                  <span>总览</span>
+                  {(activeRoom.waitingHuman ||
+                    activeRoom.lastAudit?.verdict === "WARN" ||
+                    activeRoom.lastAudit?.verdict === "BLOCK") && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        activeRoom.lastAudit?.verdict === "BLOCK"
+                          ? "bg-[var(--danger)]"
+                          : "bg-amber-500"
+                      }`}
+                    />
+                  )}
                 </button>
               </div>
             )}
@@ -1049,6 +1104,7 @@ export function Workbench() {
             modes={modes}
             activeMode={activeMode}
             modelCatalog={state?.modelCatalog}
+            personas={state?.personas || []}
             roomTarget={roomTarget}
             quotes={composerQuotes}
             onRemoveQuote={(idx) =>
@@ -1060,6 +1116,13 @@ export function Workbench() {
               await postJson("/api/mode", { modeId });
               refreshNow();
             }}
+            onUpdateRoomIdentities={async (assignments) => {
+              if (!activeRoom) return;
+              await updateRoomIdentitiesApi(activeRoom.id, { personaAssignments: assignments });
+              await refreshNow();
+              showToast("已更新当前房间的 Agent 身份");
+            }}
+            onOpenStudio={() => setAppViewMode("studio")}
             onUpdateRoomConfig={async (patch) => {
               if (!activeRoom) return;
               const res = await postJson<{ room?: { allowAgentMentions?: boolean } }>(
@@ -1119,9 +1182,9 @@ export function Workbench() {
           resizing={draggingEdge === "right"}
           onStartResize={(clientX) => startResize("right", clientX)}
           onResetWidth={() => {
-            setSideWidth(410);
+            setSideWidth(380);
             try {
-              localStorage.setItem("agent-bridge:sideWidth", "410");
+              localStorage.setItem("agent-bridge:sideWidth", "380");
             } catch {}
           }}
           onClose={() => setGitDiffOpen(false)}
@@ -1145,9 +1208,9 @@ export function Workbench() {
           resizing={draggingEdge === "right"}
           onStartResize={(clientX) => startResize("right", clientX)}
           onResetWidth={() => {
-            setSideWidth(410);
+            setSideWidth(380);
             try {
-              localStorage.setItem("agent-bridge:sideWidth", "410");
+              localStorage.setItem("agent-bridge:sideWidth", "380");
             } catch {}
           }}
           onClose={() => setSideOpen(false)}
@@ -1236,6 +1299,7 @@ export function Workbench() {
           }
           setMoreOpen(false);
         }}
+        onOpenRoomTool={(tool) => setRoomToolModal(tool)}
         onHandoffCreated={async (sessionKey, targetClient) => {
           await refreshNow();
           if (sessionKey) {
@@ -1385,6 +1449,35 @@ export function Workbench() {
       <FilePreviewModal
         filePath={previewFilePath}
         onClose={() => setPreviewFilePath(null)}
+        onToast={showToast}
+      />
+
+      <PinnedRulesModal
+        open={roomToolModal === "rules"}
+        room={activeRoom}
+        onClose={() => setRoomToolModal(null)}
+        onSaved={refreshNow}
+        onToast={showToast}
+      />
+
+      <RoomAuditModal
+        open={roomToolModal === "audit"}
+        room={activeRoom}
+        modelCatalog={state?.modelCatalog}
+        onClose={() => setRoomToolModal(null)}
+        onCompleted={refreshNow}
+        onBringToMain={(quote) => setComposerQuotes((prev) => [...prev.slice(-5), quote])}
+        onToast={showToast}
+      />
+
+      <FreshHandoffModal
+        open={roomToolModal === "fresh"}
+        room={activeRoom}
+        onClose={() => setRoomToolModal(null)}
+        onCreated={async (newId) => {
+          await refreshNow();
+          selectRoom(newId);
+        }}
         onToast={showToast}
       />
 

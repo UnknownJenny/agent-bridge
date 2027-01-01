@@ -257,13 +257,30 @@ export class RoomManager {
     cwd = process.cwd(),
     maxTurns = 30,
     firstSpeaker = "antigravity",
+    allowAgentMentions = true,
     modeName = "自由对话",
     modeInstructions = "",
+    memory = "",
+    memoryMode = "on_change",
+    agentIdentities = null,
+    agyModel = "",
+    agyEffort = "",
+    agyMode = "",
+    codexModel = "",
+    codexEffort = "",
+    codexMode = "",
+    plan = null,
     initialPrompt = "",
   }) {
     const id = `room_${crypto.randomBytes(4).toString("hex")}`;
     const explicitTitle = String(title || "").trim();
     const fallbackTitle = deriveFallbackRoomTitle(initialPrompt);
+    const cleanMemory = String(memory || "").trim().slice(0, 8192);
+    const cleanMemoryMode = memoryMode === "every_turn" ? "every_turn" : "on_change";
+    const cleanIdentities =
+      agentIdentities && typeof agentIdentities === "object" && Object.keys(agentIdentities).length > 0
+        ? agentIdentities
+        : {};
     const room = {
       id,
       title: explicitTitle || fallbackTitle || "新畅聊室",
@@ -272,7 +289,7 @@ export class RoomManager {
       project: cwd ? path.basename(cwd) : "未归类项目",
       maxTurns: Math.min(HARD_TURN_CAP, Math.max(1, Number(maxTurns || 30))),
       firstSpeaker: firstSpeaker === "codex" ? "codex" : "antigravity",
-      allowAgentMentions: true,
+      allowAgentMentions: allowAgentMentions !== false,
       modeName,
       modeInstructions,
       status: "idle", // idle | running | paused | completed | error
@@ -281,10 +298,23 @@ export class RoomManager {
       codexThreadId: null,
       agySessionId: null,
       turnCount: 0,
-      memory: "",
-      memoryVersion: 0,
+      memory: cleanMemory,
+      memoryMode: cleanMemoryMode,
+      memoryVersion: cleanMemory ? 1 : 0,
       seenMemoryVersion: {},
       memoryNeedsReinject: {},
+      agentIdentities: cleanIdentities,
+      identityVersion: Object.keys(cleanIdentities).length > 0 ? 1 : 0,
+      seenIdentityVersion: {},
+      identityNeedsReinject: {},
+      ...(agyModel ? { agyModel } : {}),
+      ...(agyEffort ? { agyEffort } : {}),
+      ...(agyMode ? { agyMode } : {}),
+      ...(codexModel ? { codexModel } : {}),
+      ...(codexEffort ? { codexEffort } : {}),
+      ...(codexMode ? { codexMode } : {}),
+      plan: plan && Array.isArray(plan.items) ? plan : null,
+      lastAudit: null,
       messages: [],
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
@@ -348,23 +378,50 @@ export class RoomManager {
     return { room, steered: false };
   }
 
-  updateMemory(id, content, { expectedVersion = null } = {}) {
+  updateMemory(id, content, { expectedVersion = null, memoryMode = null } = {}) {
     const room = this.rooms.get(id);
     if (!room) throw new Error("Room not found");
     const curVer = Number(room.memoryVersion || 0);
     if (expectedVersion !== null && expectedVersion !== undefined && Number(expectedVersion) !== curVer) {
-      const err = new Error(`共享记忆版本冲突（当前 v${curVer}，请刷新后再保存）`);
+      const err = new Error(`重要要求版本冲突（当前 v${curVer}，请刷新后再保存）`);
       err.status = 409;
       throw err;
     }
     const text = String(content || "").trim();
     if (Buffer.byteLength(text, "utf8") > ROOM_MEMORY_MAX_BYTES) {
-      throw new Error(`共享记忆超过 ${Math.round(ROOM_MEMORY_MAX_BYTES / 1024)} KB 上限`);
+      throw new Error(`重要要求超过 ${Math.round(ROOM_MEMORY_MAX_BYTES / 1024)} KB 上限`);
     }
     room.memory = text;
+    if (memoryMode === "every_turn" || memoryMode === "on_change") {
+      room.memoryMode = memoryMode;
+    }
     room.memoryVersion = curVer + 1;
     room.seenMemoryVersion = room.seenMemoryVersion || {};
     room.memoryNeedsReinject = { antigravity: true, codex: true };
+    room.updatedAtMs = Date.now();
+    this.save(room);
+    this.onUpdate?.("room_updated");
+    return room;
+  }
+
+  updateIdentities(id, agentIdentities = {}) {
+    const room = this.rooms.get(id);
+    if (!room) throw new Error("Room not found");
+    const next = {};
+    for (const [k, v] of Object.entries(agentIdentities || {})) {
+      if (v && typeof v === "object" && String(v.name || "").trim() && String(v.instructions || "").trim()) {
+        next[k] = {
+          id: v.id ? String(v.id) : undefined,
+          name: String(v.name).trim().slice(0, 40),
+          summary: String(v.summary || "").trim().slice(0, 140),
+          instructions: String(v.instructions).trim().slice(0, 4000),
+        };
+      }
+    }
+    room.agentIdentities = next;
+    room.identityVersion = Number(room.identityVersion || 0) + 1;
+    room.seenIdentityVersion = room.seenIdentityVersion || {};
+    room.identityNeedsReinject = { antigravity: true, codex: true };
     room.updatedAtMs = Date.now();
     this.save(room);
     this.onUpdate?.("room_updated");
@@ -616,6 +673,7 @@ export class RoomManager {
             const cmd = note.trim() ? `/compact ${note.trim()}` : "/compact";
             await peer.prompt(cmd);
             room.memoryNeedsReinject = { ...(room.memoryNeedsReinject || {}), antigravity: true };
+            room.identityNeedsReinject = { ...(room.identityNeedsReinject || {}), antigravity: true };
             results.push("Antigravity：上下文已压缩");
           } catch (err) {
             results.push(`Antigravity：压缩失败（${err?.message || err}）`);
@@ -633,6 +691,7 @@ export class RoomManager {
           if (res.ok) {
             if (res.usage) recordUsage("codex", res.usage);
             room.memoryNeedsReinject = { ...(room.memoryNeedsReinject || {}), codex: true };
+            room.identityNeedsReinject = { ...(room.identityNeedsReinject || {}), codex: true };
             results.push("Codex：上下文已压缩");
           } else {
             results.push(`Codex：${res.error || "压缩失败"}`);
@@ -753,7 +812,7 @@ export class RoomManager {
     const quotePrefix = formatQuotesForPrompt(cleanQuotes);
     const ctxDelta = !silentUser
       ? buildRoomContextPrefix({ room, speaker: currentSpeaker, excludeMsgId: userMsgId })
-      : { prefix: "", injectedMemoryVersion: null };
+      : { prefix: "", injectedMemoryVersion: null, injectedIdentityVersion: null };
     const unseenPrefix = ctxDelta.prefix;
     const isSlashCmd = /^\s*\/[a-z0-9_-]+(?:\s|$)/i.test(userText || "");
     const titleDirective = room.autoTitle && room.turnCount === 0 ? AUTO_TITLE_DIRECTIVE : "";
@@ -761,6 +820,7 @@ export class RoomManager {
       ? `${userText.trim()}${quotePrefix ? `\n\n${quotePrefix.trim()}` : ""}${carriedBlock}${modeBlock}\n\n${activeDirective}${titleDirective}`
       : `${unseenPrefix}${quotePrefix}${userText}${carriedBlock}${modeBlock}\n\n${activeDirective}${titleDirective}`;
     let pendingInjectedMemVer = ctxDelta.injectedMemoryVersion;
+    let pendingInjectedIdVer = ctxDelta.injectedIdentityVersion;
     let draft = null;
 
     try {
@@ -828,6 +888,17 @@ export class RoomManager {
           this.onUpdate?.("room_stream");
         };
 
+        const recordPlan = (speakerKey, items) => {
+          if (!Array.isArray(items) || items.length === 0) return;
+          room.plan = {
+            items: items.slice(0, 24),
+            source: speakerKey,
+            updatedAtMs: Date.now(),
+          };
+          this.save(room, { force: false });
+          this.onUpdate?.("room_stream");
+        };
+
         let replyText = "";
         if (currentSpeaker === "codex") {
           const invokeCodex = (tid) =>
@@ -852,6 +923,7 @@ export class RoomManager {
                 this.save(room, { force: false });
                 this.onUpdate?.("room_stream");
               },
+              onPlan: (items) => recordPlan("codex", items),
               onUsage: (u) => recordUsage("codex", u),
               onChunk: (partial) => {
                 draft.text = partial;
@@ -915,6 +987,7 @@ export class RoomManager {
               this.save(room, { force: false });
               this.onUpdate?.("room_stream");
             },
+            onPlan: (items) => recordPlan("antigravity", items),
             onUsage: (u) => recordUsage("antigravity", u),
             onStatus: setStatus,
           });
@@ -932,13 +1005,20 @@ export class RoomManager {
           if (realAgy && realAgy.used > 0) recordUsage("antigravity", realAgy);
         }
 
-        // Mark shared memory version delivered to this speaker
+        // Mark shared memory & agent identity versions delivered to this speaker
         if (pendingInjectedMemVer !== null) {
           room.seenMemoryVersion = { ...(room.seenMemoryVersion || {}), [currentSpeaker]: pendingInjectedMemVer };
           if (room.memoryNeedsReinject?.[currentSpeaker]) {
             room.memoryNeedsReinject = { ...room.memoryNeedsReinject, [currentSpeaker]: false };
           }
           pendingInjectedMemVer = null;
+        }
+        if (pendingInjectedIdVer !== null && pendingInjectedIdVer !== undefined) {
+          room.seenIdentityVersion = { ...(room.seenIdentityVersion || {}), [currentSpeaker]: pendingInjectedIdVer };
+          if (room.identityNeedsReinject?.[currentSpeaker]) {
+            room.identityNeedsReinject = { ...room.identityNeedsReinject, [currentSpeaker]: false };
+          }
+          pendingInjectedIdVer = null;
         }
 
         // Stage 2: extract agent-refined [TITLE: ...] on Turn 1 and strip tag before showing/handing off
@@ -1004,7 +1084,11 @@ export class RoomManager {
             const nextSpeaker = currentSpeaker === "codex" ? "antigravity" : "codex";
             const memCheck = buildRoomContextPrefix({ room, speaker: nextSpeaker, excludeMsgId: draft?.id });
             pendingInjectedMemVer = memCheck.injectedMemoryVersion;
-            const memPrefix = memCheck.injectedMemoryVersion !== null ? memCheck.prefix : "";
+            pendingInjectedIdVer = memCheck.injectedIdentityVersion;
+            const memPrefix =
+              memCheck.injectedMemoryVersion !== null || memCheck.injectedIdentityVersion !== null
+                ? memCheck.prefix
+                : "";
             pendingInput = `${memPrefix}[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${cappedReply}\n\n${interjectBlock}\n\n请继续基于以上内容推进协作。\n\n${activeDirective}`;
             currentSpeaker = nextSpeaker;
             if (room.turnCount - startTurn >= budget) budget += 1;
@@ -1043,7 +1127,11 @@ export class RoomManager {
         const cappedReply = capRoomMessageText(replyText).text;
         const memCheck = buildRoomContextPrefix({ room, speaker: nextSpeaker, excludeMsgId: draft?.id });
         pendingInjectedMemVer = memCheck.injectedMemoryVersion;
-        const memPrefix = memCheck.injectedMemoryVersion !== null ? memCheck.prefix : "";
+        pendingInjectedIdVer = memCheck.injectedIdentityVersion;
+        const memPrefix =
+          memCheck.injectedMemoryVersion !== null || memCheck.injectedIdentityVersion !== null
+            ? memCheck.prefix
+            : "";
         pendingInput = `${memPrefix}[来自 ${fromLabel} 的第 ${room.turnCount} 轮回复]\n\n${cappedReply}\n\n请继续基于以上内容推进协作。\n\n${activeDirective}`;
         currentSpeaker = nextSpeaker;
       }

@@ -22,6 +22,12 @@ import {
 import { getDriver, listDrivers } from "../server/drivers/index.mjs";
 import { listWorkspaceDir, readWorkspaceFile } from "../server/workspace-files.mjs";
 import {
+  buildFreshRoomCompactionPrompt,
+  buildWatchdogAuditBrief,
+  parseWatchdogVerdict,
+} from "../server/watchdog.mjs";
+import { PersonaStore } from "../server/personas.mjs";
+import {
   discardGitFile,
   getGitFileDiff,
   getGitStatus,
@@ -490,7 +496,112 @@ rl.on("line", (line) => {
     console.log("PASS 10: workspace-files lazy tree, inline preview & traversal guard verified");
   }
 
-  console.log("\nALL NEW FEATURE TESTS PASSED (10/10)!");
+  // 11. Watchdog Audit Brief, Verdict Parsing & Fresh-Context Compaction
+  {
+    const sampleRoom = {
+      id: "room_demo",
+      title: "年终总结",
+      cwd: tmpRoot,
+      turnCount: 16,
+      memory: "- 仅保存草稿，禁止提交\n- 不修改评分和环评人",
+      plan: {
+        items: [
+          { content: "填写六栏文本", status: "completed" },
+          { content: "确认岗位发展规划", status: "in_progress" },
+        ],
+      },
+      messages: [
+        { id: "m1", sender: "user", text: "帮我整理年终总结并仅保存草稿" },
+        { id: "m2", sender: "codex", text: "六栏已保存，岗位发展规划待你勾选。" },
+      ],
+    };
+    const brief = buildWatchdogAuditBrief(sampleRoom, { auditor: "antigravity" });
+    assert.ok(brief.includes("仅保存草稿，禁止提交"));
+    assert.ok(brief.includes("填写六栏文本"));
+    assert.ok(brief.includes("[VERDICT: PASS]"));
+
+    const parsed = parseWatchdogVerdict("[VERDICT: WARN]\n- **结论**：尚余 1 项待确认");
+    assert.equal(parsed.verdict, "WARN");
+    assert.ok(parsed.summary.includes("尚余 1 项待确认"));
+    assert.ok(!parsed.summary.includes("[VERDICT:"));
+
+    const compact = buildFreshRoomCompactionPrompt(sampleRoom, { targetSpeaker: "codex" });
+    assert.ok(compact.byteLength > 0 && compact.byteLength <= 16 * 1024);
+    assert.ok(compact.prompt.includes("瘦身续跑"));
+
+    // Verify user-selectable memoryMode: "every_turn" re-injects even when seenMemoryVersion matches
+    const everyTurnPrefix = buildRoomContextPrefix({
+      room: {
+        ...sampleRoom,
+        memoryVersion: 2,
+        memoryMode: "every_turn",
+        seenMemoryVersion: { codex: 2 },
+        memoryNeedsReinject: {},
+      },
+      speaker: "codex",
+    });
+    assert.ok(everyTurnPrefix.prefix.includes("仅保存草稿，禁止提交"), "every_turn mode must re-inject on every turn");
+    console.log("PASS 11: watchdog audit brief, verdict parser, fresh compaction & every_turn memory verified");
+  }
+
+  // 12. PersonaStore CRUD & Per-Agent Identity incremental injection + teammate awareness
+  {
+    const storeDir = path.join(tmpRoot, "persona-store");
+    const store = new PersonaStore(storeDir);
+    const snap0 = store.snapshot();
+    assert.ok(snap0.personas.length >= 5, "default personas seeded");
+    assert.ok(snap0.teams.length >= 3, "default teams seeded");
+
+    const custom = store.upsertPersona({
+      name: "性能调优官",
+      agent: "codex",
+      summary: "定位热点并给压测数据",
+      instructions: "专注找出 CPU/内存瓶颈，所有结论必须附基准数据。",
+    });
+    assert.ok(custom.id.startsWith("persona_"));
+
+    const team = store.upsertTeam({
+      name: "性能攻坚队",
+      assignments: { antigravity: "persona_architect", codex: custom.id },
+    });
+    const resolved = store.resolveAssignments(team.assignments);
+    assert.equal(resolved.identities.antigravity.name, "架构师");
+    assert.equal(resolved.identities.codex.name, "性能调优官");
+
+    const idCtx = buildRoomContextPrefix({
+      room: {
+        agentIdentities: resolved.identities,
+        identityVersion: 1,
+        seenIdentityVersion: {},
+        identityNeedsReinject: {},
+        messages: [],
+      },
+      speaker: "codex",
+    });
+    assert.equal(idCtx.injectedIdentityVersion, 1);
+    assert.ok(idCtx.prefix.includes('<agent_identity role="性能调优官" version="1">'));
+    assert.ok(idCtx.prefix.includes("你的搭档 Antigravity 当前身份为「架构师」"));
+
+    // Already seen -> skipped until version changes or /compact sets identityNeedsReinject
+    const idCtxSkip = buildRoomContextPrefix({
+      room: {
+        agentIdentities: resolved.identities,
+        identityVersion: 1,
+        seenIdentityVersion: { codex: 1 },
+        identityNeedsReinject: {},
+        messages: [],
+      },
+      speaker: "codex",
+    });
+    assert.equal(idCtxSkip.injectedIdentityVersion, null);
+    assert.equal(idCtxSkip.prefix, "");
+
+    assert.equal(store.deleteTeam(team.id), true);
+    assert.equal(store.deletePersona(custom.id), true);
+    console.log("PASS 12: PersonaStore CRUD & per-agent identity injection verified");
+  }
+
+  console.log("\nALL NEW FEATURE TESTS PASSED (12/12)!");
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

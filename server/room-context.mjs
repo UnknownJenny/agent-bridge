@@ -216,20 +216,54 @@ export function buildRoomContextPrefix({
   const sections = [];
   let budget = maxBytes;
 
-  // 1. Versioned shared room memory (incremental + post-compaction recovery)
+  // 0. Per-Agent Identity / Role Card (incremental versioned injection + post-compact recovery)
+  const identities = room?.agentIdentities && typeof room.agentIdentities === "object" ? room.agentIdentities : null;
+  const ownId = identities?.[speaker];
+  const idVersion = Number(room?.identityVersion || 0);
+  const seenIdVersions = room?.seenIdentityVersion || {};
+  const needsIdReinject = Boolean(room?.identityNeedsReinject?.[speaker]);
+  const shouldInjectIdentity =
+    Boolean(ownId && String(ownId.instructions || "").trim()) &&
+    (seenIdVersions[speaker] !== idVersion || needsIdReinject);
+
+  let injectedIdentityVersion = null;
+  if (shouldInjectIdentity) {
+    const otherKey = speaker === "codex" ? "antigravity" : "codex";
+    const otherLabel = otherKey === "codex" ? "Codex" : "Antigravity";
+    const otherId = identities?.[otherKey];
+    const partnerLine =
+      otherId && otherId.name
+        ? `\n你的搭档 ${otherLabel} 当前身份为「${otherId.name}」${otherId.summary ? `（${otherId.summary}）` : ""}，协作时请各司其职。`
+        : "";
+    const cappedInst = cutHeadUtf8(
+      String(ownId.instructions || "").trim(),
+      Math.min(2_048, Math.floor(budget * 0.25)),
+      "\n…(身份说明已截断)",
+    );
+    const idBlock = `<agent_identity role="${String(ownId.name || "自定义角色").replace(/"/g, "'")}" version="${idVersion}">\n${cappedInst}${partnerLine}\n</agent_identity>`;
+    sections.push(idBlock);
+    budget = Math.max(1024, budget - utf8Bytes(idBlock) - 8);
+    injectedIdentityVersion = idVersion;
+  }
+
+  // 1. Versioned shared room memory / pinned requirements
+  //    - `on_change` (default): inject only on version bump or after `/compact`
+  //    - `every_turn`: re-inject every turn (capped concisely at 2 KB) so long threads never forget
   const memoryText = String(room?.memory || "").trim();
   const memVersion = Number(room?.memoryVersion || 0);
   const seenVersions = room?.seenMemoryVersion || {};
   const needsReinject = Boolean(room?.memoryNeedsReinject?.[speaker]);
+  const everyTurn = room?.memoryMode === "every_turn";
   const shouldInjectMemory =
-    memoryText.length > 0 && (seenVersions[speaker] !== memVersion || needsReinject);
+    memoryText.length > 0 && (everyTurn || seenVersions[speaker] !== memVersion || needsReinject);
 
   let injectedMemoryVersion = null;
   if (shouldInjectMemory) {
+    const memCap = everyTurn ? Math.min(2_048, Math.floor(budget * 0.25)) : Math.min(4_096, Math.floor(budget * 0.35));
     const cappedMem = cutHeadUtf8(
       memoryText,
-      Math.min(4_096, Math.floor(budget * 0.35)),
-      "\n…(共享记忆已截断)",
+      memCap,
+      "\n…(重要要求已截断)",
     );
     const block = `<room_memory version="${memVersion}">\n${cappedMem}\n</room_memory>`;
     sections.push(block);
@@ -288,6 +322,7 @@ export function buildRoomContextPrefix({
   return {
     prefix: sections.length > 0 ? `${sections.join("\n\n")}\n\n` : "",
     injectedMemoryVersion,
+    injectedIdentityVersion,
     omittedCount,
   };
 }

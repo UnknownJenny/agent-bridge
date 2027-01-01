@@ -1,5 +1,6 @@
 import { nativeHistoryRequest } from "./native-history.mjs";
 import { HandoffStore } from "./handoff.mjs";
+import { PersonaStore } from "./personas.mjs";
 import { WatchMailboxManager } from "./watch-mailbox.mjs";
 import { getDriver, listDrivers } from "./drivers/index.mjs";
 import { handleExtensionRoutes } from "./routes/extensions.mjs";
@@ -263,6 +264,8 @@ const IMAGE_MIME = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
 };
 
 const bus = new EventEmitter();
@@ -430,6 +433,7 @@ const sideThreadManager = new SideThreadManager({
 });
 
 const handoffStore = new HandoffStore(DATA_DIR);
+const personaStore = new PersonaStore(DATA_DIR);
 
 const watchMailboxManager = new WatchMailboxManager({
   dataDir: DATA_DIR,
@@ -640,6 +644,7 @@ function buildStateSnapshot() {
     pendingApprovals,
     pendingElicitations: Array.from(pendingElicitations.values()).map((e) => e.record),
     handoffs: handoffStore.all(),
+    ...personaStore.snapshot(),
     watchMailbox: watchMailboxManager.listSnapshot(),
     recentMessages,
     artifactsRoot: ARTIFACTS_ROOT,
@@ -1130,27 +1135,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Local image proxy (restricted to Antigravity / Codex / Agent Bridge data dirs)
-    if (req.method === "GET" && url.pathname === "/api/local-image") {
-      const rawPath = url.searchParams.get("path") || "";
-      const resolved = path.resolve(rawPath.replace(/^file:\/\//, ""));
-      const ext = path.extname(resolved).toLowerCase();
-      const mime = IMAGE_MIME[ext];
-      const allowed = ALLOWED_IMAGE_ROOTS.some((root) =>
-        resolved.startsWith(path.resolve(root) + path.sep),
-      );
-      if (!mime || !allowed || !fs.existsSync(resolved)) {
-        sendJson(res, 404, { error: "Image not found or path not allowed" });
-        return;
-      }
-      res.writeHead(200, {
-        "Content-Type": mime,
-        "Cache-Control": "private, max-age=300",
-      });
-      fs.createReadStream(resolved).pipe(res);
-      return;
-    }
-
     // Helper to safely decode `file://...#L10-L20` and URL-encoded UTF-8 paths
     const normalizeLocalFilePath = (raw) => {
       let cleaned = String(raw || "").trim();
@@ -1178,7 +1162,30 @@ const server = http.createServer(async (req, res) => {
       );
     };
 
-    // In-app preview of local Markdown / text / code files referenced in agent replies
+    // Local image proxy (supports workspace images under $HOME as well as Antigravity / Codex / Agent Bridge dirs)
+    if (req.method === "GET" && url.pathname === "/api/local-image") {
+      const rawPath = url.searchParams.get("path") || "";
+      const resolved = normalizeLocalFilePath(rawPath);
+      const ext = path.extname(resolved).toLowerCase();
+      const mime = IMAGE_MIME[ext];
+      if (!mime || !isAllowedLocalPath(resolved) || !fs.existsSync(resolved)) {
+        sendJson(res, 404, { error: "Image not found or path not allowed" });
+        return;
+      }
+      const headers = {
+        "Content-Type": mime,
+        "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (ext === ".svg") {
+        headers["Content-Security-Policy"] = "sandbox";
+      }
+      res.writeHead(200, headers);
+      fs.createReadStream(resolved).pipe(res);
+      return;
+    }
+
+    // In-app preview of local Markdown / text / code / image files referenced in agent replies or workspace tree
     if (req.method === "GET" && url.pathname === "/api/local-file") {
       const rawPath = String(url.searchParams.get("path") || "").trim();
       if (!rawPath) {
@@ -1201,6 +1208,17 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const ext = path.extname(resolved).toLowerCase();
+      if (IMAGE_MIME[ext]) {
+        sendJson(res, 200, {
+          ok: true,
+          isImage: true,
+          path: resolved,
+          name: path.basename(resolved),
+          ext,
+          size: stat.size,
+        });
+        return;
+      }
       const maxBytes = 512 * 1024;
       const readBytes = Math.min(stat.size, maxBytes);
       const fd = fs.openSync(resolved, "r");
@@ -1364,13 +1382,39 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/rooms") {
       const body = await readJsonBody(req);
       const mode = getMode(body.modeId || configState.activeModeId);
+      let agentIdentities = body.agentIdentities && typeof body.agentIdentities === "object" ? body.agentIdentities : null;
+      let allowAgentMentions = typeof body.allowAgentMentions === "boolean" ? body.allowAgentMentions : true;
+      let modelDefaults = {};
+      if (body.teamId) {
+        const team = personaStore.getTeam(String(body.teamId));
+        if (team) {
+          const resolved = personaStore.resolveAssignments(team.assignments);
+          agentIdentities = resolved.identities;
+          modelDefaults = resolved.defaults;
+          if (typeof body.allowAgentMentions !== "boolean") {
+            allowAgentMentions = team.allowAgentMentions !== false;
+          }
+        }
+      } else if (body.personaAssignments && typeof body.personaAssignments === "object") {
+        const resolved = personaStore.resolveAssignments(body.personaAssignments);
+        agentIdentities = resolved.identities;
+        modelDefaults = resolved.defaults;
+      }
       const room = roomManager.createRoom({
         title: String(body.title || "").trim(),
         cwd: resolveSessionCwd(body.cwd),
         maxTurns: Number(body.maxTurns || 4),
         firstSpeaker: String(body.firstSpeaker || "antigravity"),
+        allowAgentMentions,
         modeName: mode.name,
         modeInstructions: mode.instructions || "",
+        agentIdentities,
+        agyModel: modelDefaults.antigravity?.model || "",
+        agyEffort: modelDefaults.antigravity?.effort || "",
+        agyMode: modelDefaults.antigravity?.mode || "",
+        codexModel: modelDefaults.codex?.model || "",
+        codexEffort: modelDefaults.codex?.effort || "",
+        codexMode: modelDefaults.codex?.mode || "",
         initialPrompt: String(body.text || "").trim(),
       });
       sendJson(res, 200, { ok: true, room });
@@ -1493,6 +1537,7 @@ const server = http.createServer(async (req, res) => {
       sendJson,
       roomManager,
       handoffStore,
+      personaStore,
       watchMailboxManager,
       pendingElicitations,
       resolveTargetPeer,

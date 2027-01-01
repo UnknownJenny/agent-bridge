@@ -86,29 +86,18 @@ export function NewSessionModal({
     () => [
       {
         value: "antigravity",
-        label: "Antigravity 先发言",
-        description: "由 Agy 先发起首轮并交棒给 Codex",
+        label: "Antigravity 默认发言",
+        description: "默认由 Agy 回应，正文 @Codex 随时切方",
         icon: <AgentAvatar agent="antigravity" size="xs" />,
       },
       {
         value: "codex",
-        label: "Codex 先发言",
-        description: "由 Codex 先发起首轮并交棒给 Agy",
+        label: "Codex 默认发言",
+        description: "默认由 Codex 回应，正文 @Agy 随时切方",
         icon: <AgentAvatar agent="codex" size="xs" />,
       },
     ],
     [],
-  );
-
-  const modeOptions = useMemo<ComboboxOption[]>(
-    () =>
-      modes.map((m) => ({
-        value: m.id,
-        label: m.name,
-        description: m.shortDesc || m.id,
-        keywords: m.id,
-      })),
-    [modes],
   );
 
   useEffect(() => {
@@ -230,22 +219,13 @@ export function NewSessionModal({
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Combobox
-                label="首轮发言"
-                value={firstSpeaker}
-                onChange={(v) => setFirstSpeaker(v as "antigravity" | "codex")}
-                options={speakerOptions}
-                searchPlaceholder="搜索 Agent…"
-              />
-              <Combobox
-                label="协作模式"
-                value={modeId}
-                onChange={setModeId}
-                options={modeOptions}
-                searchPlaceholder="搜索模式…"
-              />
-            </div>
+            <Combobox
+              label="默认发言方"
+              value={firstSpeaker}
+              onChange={(v) => setFirstSpeaker(v as "antigravity" | "codex")}
+              options={speakerOptions}
+              searchPlaceholder="搜索 Agent…"
+            />
           </div>
         )}
 

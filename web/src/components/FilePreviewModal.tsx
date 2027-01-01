@@ -12,6 +12,7 @@ interface FilePreviewData {
   name: string;
   ext?: string;
   isMarkdown?: boolean;
+  isImage?: boolean;
   isDirectory?: boolean;
   isBinary?: boolean;
   size?: number;
@@ -32,6 +33,37 @@ export function FilePreviewModal({ filePath, onClose, onToast }: FilePreviewModa
   const [err, setErr] = useState<string | null>(null);
   const [rawMode, setRawMode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [modalSize, setModalSize] = useState<{ w: number; h: number } | null>(null);
+
+  const handleCornerResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const box = (e.currentTarget.parentElement as HTMLElement | null)?.getBoundingClientRect();
+    const startW = modalSize?.w || Math.round(box?.width || 760);
+    const startH = modalSize?.h || Math.round(box?.height || 620);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: PointerEvent) => {
+      const maxW = Math.max(420, window.innerWidth - 32);
+      const maxH = Math.max(320, window.innerHeight - 32);
+      // Centered dialog expands symmetrically from center, so double delta feels 1:1 under cursor
+      const nextW = Math.round(Math.max(420, Math.min(maxW, startW + (ev.clientX - startX) * 2)));
+      const nextH = Math.round(Math.max(320, Math.min(maxH, startH + (ev.clientY - startY) * 2)));
+      setModalSize({ w: nextW, h: nextH });
+    };
+    const onUp = () => {
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
 
   useEffect(() => {
     if (!filePath) return;
@@ -94,7 +126,12 @@ export function FilePreviewModal({ filePath, onClose, onToast }: FilePreviewModa
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86vh] w-full max-w-[820px] flex-col overflow-hidden rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+        style={
+          modalSize
+            ? { width: `${modalSize.w}px`, height: `${modalSize.h}px` }
+            : { width: "min(90vw, 760px)", height: "min(82vh, 680px)" }
+        }
+        className="relative flex flex-col overflow-hidden rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -187,6 +224,15 @@ export function FilePreviewModal({ filePath, onClose, onToast }: FilePreviewModa
                 尝试直接用系统打开
               </button>
             </div>
+          ) : data?.isImage ? (
+            <div className="flex min-h-full items-center justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`/api/local-image?path=${encodeURIComponent(data.path)}`}
+                alt={data.name || "image preview"}
+                className="max-h-full max-w-full rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] object-contain"
+              />
+            </div>
           ) : data?.isMarkdown && !rawMode ? (
             <div className="md-prose">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{data.content || ""}</ReactMarkdown>
@@ -196,6 +242,17 @@ export function FilePreviewModal({ filePath, onClose, onToast }: FilePreviewModa
               {data?.content || ""}
             </pre>
           )}
+        </div>
+        {/* Bottom-right corner resize grip (double-click resets default size) */}
+        <div
+          role="separator"
+          aria-label="拖动调整文件预览窗口大小"
+          title="拖动调整大小（双击还原默认）"
+          onPointerDown={handleCornerResize}
+          onDoubleClick={() => setModalSize(null)}
+          className="group/corner absolute right-0 bottom-0 z-30 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1"
+        >
+          <span className="block h-2 w-2 rounded-br-[3px] border-r-2 border-b-2 border-[var(--muted)]/45 transition group-hover/corner:border-[var(--ink)]" />
         </div>
       </div>
     </div>

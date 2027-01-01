@@ -631,11 +631,70 @@ export function MessageStream({
           );
         })}
 
-        {/* LIVE ROOM: OVERVIEW MODE (总览) */}
+        {/* LIVE ROOM: OVERVIEW MODE (轻薄单行目录) */}
         {room && centerView === "overview" && (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
+            {room.lastAudit && (
+              <details className="rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3.5 py-2 text-[12px]">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--ink)]">
+                    {room.lastAudit.auditor === "codex" ? "Codex" : "Antigravity"} 复核结论：
+                    <span
+                      className={
+                        room.lastAudit.verdict === "PASS"
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : room.lastAudit.verdict === "BLOCK"
+                            ? "text-[var(--danger)]"
+                            : "text-amber-600 dark:text-amber-400"
+                      }
+                    >
+                      {room.lastAudit.verdict === "PASS"
+                        ? "没问题"
+                        : room.lastAudit.verdict === "BLOCK"
+                          ? "发现关键问题"
+                          : "发现潜在偏离"}
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-[var(--muted)]">
+                    第 {room.lastAudit.turnCount || 0} 轮 · 点击展开
+                  </span>
+                </summary>
+                <div className="mt-2 border-t border-[var(--border)] pt-2 text-[12px] text-[var(--ink-2)]">
+                  <MarkdownView text={room.lastAudit.summary} />
+                </div>
+              </details>
+            )}
+
+            {room.plan?.items && room.plan.items.length > 0 && (
+              <details className="rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3.5 py-2 text-[12px]">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--ink)]">
+                    当前步骤进度（
+                    {room.plan.items.filter((i) => i.status === "completed").length}/
+                    {room.plan.items.length}）
+                  </span>
+                  <span className="text-[11px] text-[var(--muted)]">点击展开</span>
+                </summary>
+                <ul className="mt-2 space-y-1 border-t border-[var(--border)] pt-2 text-[12px]">
+                  {room.plan.items.map((it, i) => (
+                    <li
+                      key={`${i}_${it.content.slice(0, 16)}`}
+                      className={
+                        it.status === "completed"
+                          ? "text-[var(--muted)] line-through"
+                          : "text-[var(--ink)]"
+                      }
+                    >
+                      {it.status === "completed" ? "✓ " : it.status === "in_progress" ? "▸ " : "○ "}
+                      {it.content}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+
             <div className="text-[12px] text-[var(--muted)]">
-              按流转顺序排列，点击任意一轮直接展开并定位全文
+              按流转顺序排列，点击任意一轮直接定位全文
             </div>
             {roomNumbered.filter((x) => x.msg.sender !== "system").length === 0 ? (
               <div className="py-16 text-center text-[13px] text-[var(--muted)]">暂无发言记录</div>
@@ -646,6 +705,8 @@ export function MessageStream({
                   const isUser = msg.sender === "user";
                   const brand = getAgentBrand(msg.sender);
                   const cleanText = isUser ? msg.text || "" : stripLegacyDoneTag(msg.text);
+                  const actCount = (msg.activities || []).length;
+                  const actFailed = (msg.activities || []).filter((a) => a.status === "failed").length;
                   return (
                     <button
                       key={msg.id}
@@ -659,7 +720,7 @@ export function MessageStream({
                               borderColor: brand.bubbleBorder,
                             }
                       }
-                      className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition hover:border-[var(--border-strong)] ${
+                      className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3 text-left transition hover:border-[var(--border-strong)] ${
                         isUser ? "border-transparent bg-[var(--msg-user-bg)]" : ""
                       }`}
                     >
@@ -673,16 +734,18 @@ export function MessageStream({
                       <span className="w-7 shrink-0 text-[12px] font-semibold tabular-nums text-[var(--muted)]">
                         {step ? String(step).padStart(2, "0") : "—"}
                       </span>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-2 text-[12px]">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2 text-[12px]">
                           <span className="font-semibold text-[var(--ink)]">
                             {isUser ? "你" : brand.name}
                           </span>
                           {msg.failed && (
-                            <span className="text-[12px] text-[var(--danger)]">已中断</span>
+                            <span className="text-[11.5px] text-[var(--danger)]">已中断</span>
                           )}
-                          <span className="text-[12px] text-[var(--muted)]">
+                          <span className="text-[11.5px] text-[var(--muted)]">
                             {clockTime(msg.createdAtMs)} · {cleanText.length} 字
+                            {actCount > 0 ? ` · ${actCount} 项操作` : ""}
+                            {actFailed > 0 ? ` (${actFailed} 失败)` : ""}
                           </span>
                         </div>
                         <div className="chat-body-text truncate">

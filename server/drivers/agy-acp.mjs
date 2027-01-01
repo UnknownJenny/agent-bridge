@@ -260,6 +260,7 @@ export class AgyAcpPeer {
     onChunk,
     onThought,
     onActivity,
+    onPlan,
     onUsage,
     onConfigOptions,
     onStatus,
@@ -277,6 +278,7 @@ export class AgyAcpPeer {
     this.onChunk = onChunk;
     this.onThought = onThought;
     this.onActivity = onActivity;
+    this.onPlan = onPlan;
     this.onUsage = onUsage;
     this.onConfigOptions = onConfigOptions;
     this.onStatus = onStatus;
@@ -305,10 +307,11 @@ export class AgyAcpPeer {
     return Boolean(this.ready && this.activePrompt && !this.activePrompt.cancelled);
   }
 
-  setTurnCallbacks({ onChunk, onThought, onActivity, onUsage, onStatus, onElicitation } = {}) {
+  setTurnCallbacks({ onChunk, onThought, onActivity, onPlan, onUsage, onStatus, onElicitation } = {}) {
     if (onChunk !== undefined) this.onChunk = onChunk;
     if (onThought !== undefined) this.onThought = onThought;
     if (onActivity !== undefined) this.onActivity = onActivity;
+    if (onPlan !== undefined) this.onPlan = onPlan;
     if (onUsage !== undefined) this.onUsage = onUsage;
     if (onStatus !== undefined) this.onStatus = onStatus;
     if (onElicitation !== undefined) this.onElicitation = onElicitation;
@@ -540,6 +543,24 @@ export class AgyAcpPeer {
             kind: upd.kind || "tool",
           });
           this.onStatus?.(`正在执行：${title}${upd.status ? ` (${upd.status})` : ""}`);
+          break;
+        }
+        case "plan": {
+          const rawEntries = Array.isArray(upd.entries) ? upd.entries : [];
+          const normalized = rawEntries
+            .map((e) => ({
+              content: String(e?.content || e?.title || e?.text || "").trim(),
+              status:
+                e?.status === "completed" || e?.status === "done"
+                  ? "completed"
+                  : e?.status === "in_progress"
+                    ? "in_progress"
+                    : "pending",
+              priority: e?.priority ? String(e.priority) : undefined,
+            }))
+            .filter((e) => e.content)
+            .slice(0, 24);
+          if (normalized.length > 0) this.onPlan?.(normalized);
           break;
         }
         case "usage_update": {

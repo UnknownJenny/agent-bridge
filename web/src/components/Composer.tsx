@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgentPersona,
   AttachedImage,
   BridgeMode,
   BridgePeer,
@@ -41,6 +42,7 @@ interface ComposerProps {
   modes: BridgeMode[];
   activeMode: BridgeMode;
   modelCatalog?: ModelCatalog;
+  personas?: AgentPersona[];
   roomTarget: RoomTarget;
   quotes: QuoteItem[];
   onRemoveQuote: (index: number) => void;
@@ -56,6 +58,8 @@ interface ComposerProps {
     codexMode?: string;
     allowAgentMentions?: boolean;
   }) => Promise<void>;
+  onUpdateRoomIdentities?: (assignments: Record<string, string | null>) => Promise<void>;
+  onOpenStudio?: () => void;
   peerConfig?: { model?: string; effort?: string; mode?: string };
   onUpdatePeerConfig?: (patch: { model?: string; effort?: string; mode?: string }) => void;
   onSend: (payload: {
@@ -124,6 +128,7 @@ export function Composer({
   modes,
   activeMode,
   modelCatalog,
+  personas = [],
   roomTarget,
   quotes,
   onRemoveQuote,
@@ -131,6 +136,8 @@ export function Composer({
   onRoomTargetChange,
   onModeChange,
   onUpdateRoomConfig,
+  onUpdateRoomIdentities,
+  onOpenStudio,
   peerConfig,
   onUpdatePeerConfig,
   onSend,
@@ -629,100 +636,133 @@ export function Composer({
           </div>
         )}
 
-        {/* Unified Mode & Target Popover (click-outside & Escape aware) */}
-        {modeMenuOpen && (
+        {/* Speaker & Auto-Relay Popover (click-outside & Escape aware) */}
+        {modeMenuOpen && room && (
           <div
             ref={modeMenuRef}
             className="absolute bottom-full left-0 z-30 mb-2 w-72 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 shadow-xl space-y-3"
           >
-            {room && (
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-[var(--muted)]">默认发言方</span>
-                    <span className="text-[10.5px] text-[var(--muted)]">正文 @ 随时覆盖</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-soft)] p-1">
-                    {(
-                      [
-                        ["antigravity", "Antigravity"],
-                        ["codex", "Codex"],
-                      ] as ["antigravity" | "codex", string][]
-                    ).map(([t, l]) => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => onRoomTargetChange(t)}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11.5px] transition ${
-                          activeSpeaker === t
-                            ? "bg-[var(--charcoal)] font-semibold text-[var(--charcoal-fg)]"
-                            : "text-[var(--ink-2)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        <AgentAvatar agent={t} size="xs" />
-                        {l}
-                      </button>
-                    ))}
-                  </div>
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-[var(--muted)]">默认发言方</span>
+                  <span className="text-[10.5px] text-[var(--muted)]">正文 @ 随时覆盖</span>
                 </div>
-
-                {/* Minimalist Auto-Relay Switch */}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={allowRelay}
-                  onClick={() => void onUpdateRoomConfig({ allowAgentMentions: !allowRelay })}
-                  className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 py-2 text-left transition hover:border-[var(--border-strong)]"
-                >
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-semibold text-[var(--ink)]">
-                      允许互 @ 自动接力
-                    </div>
-                    <div className="mt-0.5 text-[10.5px] leading-snug text-[var(--muted)]">
-                      {allowRelay
-                        ? "对方正文 @ 队友时自动唤起接力；未 @ 则自然停下"
-                        : "已锁定单端：对方回复绝不会自动唤醒另一方"}
-                    </div>
-                  </div>
-                  <span
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      allowRelay ? "bg-[var(--charcoal)]" : "bg-[var(--border-strong)]"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
-                        allowRelay ? "translate-x-[18px]" : "translate-x-[3px]"
-                      }`}
-                    />
-                  </span>
-                </button>
-              </div>
-            )}
-
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-[var(--muted)]">协作模式</div>
-              <div className="flex flex-wrap gap-1.5">
-                {modes.map((m) => {
-                  const active = m.id === activeMode.id;
-                  return (
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-soft)] p-1">
+                  {(
+                    [
+                      ["antigravity", "Antigravity"],
+                      ["codex", "Codex"],
+                    ] as ["antigravity" | "codex", string][]
+                  ).map(([t, l]) => (
                     <button
-                      key={m.id}
+                      key={t}
                       type="button"
                       onClick={() => {
-                        onModeChange(m.id);
+                        onRoomTargetChange(t);
                         setModeMenuOpen(false);
                       }}
-                      className={`rounded-full px-3 py-1 text-[11.5px] transition ${
-                        active
-                          ? "bg-[var(--accent-soft)] font-semibold text-[#161618]"
-                          : "border border-[var(--border)] bg-[var(--bg-sidebar)] text-[var(--ink-2)] hover:border-[var(--border-strong)]"
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11.5px] transition ${
+                        activeSpeaker === t
+                          ? "bg-[var(--charcoal)] font-semibold text-[var(--charcoal-fg)]"
+                          : "text-[var(--ink-2)] hover:text-[var(--ink)]"
                       }`}
                     >
-                      {m.name}
+                      <AgentAvatar agent={t} size="xs" />
+                      {l}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
+
+              {/* Per-Room Agent Identity Quick Assign */}
+              {onUpdateRoomIdentities && personas.length > 0 && (
+                <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-[var(--muted)]">当前房间身份</span>
+                    {onOpenStudio && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModeMenuOpen(false);
+                          onOpenStudio();
+                        }}
+                        className="text-[10.5px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                      >
+                        去工作台管理 →
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(["antigravity", "codex"] as const).map((agentKey) => {
+                      const curId = room.agentIdentities?.[agentKey]?.id || "";
+                      const curName = room.agentIdentities?.[agentKey]?.name || "";
+                      const options = personas.filter(
+                        (p) => p.agent === agentKey || p.agent === "any",
+                      );
+                      return (
+                        <label key={agentKey} className="space-y-1">
+                          <span className="flex items-center gap-1 text-[10.5px] text-[var(--muted)]">
+                            <AgentAvatar agent={agentKey} size="xs" />
+                            {agentKey === "antigravity" ? "Agy" : "Codex"}
+                          </span>
+                          <select
+                            value={curId}
+                            onChange={(e) => {
+                              const nextVal = e.target.value || null;
+                              const otherKey = agentKey === "antigravity" ? "codex" : "antigravity";
+                              const otherId = room.agentIdentities?.[otherKey]?.id || null;
+                              void onUpdateRoomIdentities({
+                                [agentKey]: nextVal,
+                                [otherKey]: otherId,
+                              });
+                            }}
+                            className="h-7 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-sidebar)] px-1.5 text-[11px] text-[var(--ink)] outline-none focus:border-[var(--ink)]"
+                          >
+                            <option value="">{curName && !curId ? curName : "默认无身份"}</option>
+                            {options.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Minimalist Auto-Relay Switch */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={allowRelay}
+                onClick={() => void onUpdateRoomConfig({ allowAgentMentions: !allowRelay })}
+                className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 py-2 text-left transition hover:border-[var(--border-strong)]"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12px] font-semibold text-[var(--ink)]">
+                    允许互 @ 自动接力
+                  </div>
+                  <div className="mt-0.5 text-[10.5px] leading-snug text-[var(--muted)]">
+                    {allowRelay
+                      ? "对方正文 @ 队友时自动唤起接力；未 @ 则自然停下"
+                      : "已锁定单端：对方回复绝不会自动唤醒另一方"}
+                  </div>
+                </div>
+                <span
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    allowRelay ? "bg-[var(--charcoal)]" : "bg-[var(--border-strong)]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                      allowRelay ? "translate-x-[18px]" : "translate-x-[3px]"
+                    }`}
+                  />
+                </span>
+              </button>
             </div>
           </div>
         )}
@@ -982,28 +1022,26 @@ export function Composer({
                 <Bookmark className="h-3.5 w-3.5" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setModeMenuOpen((v) => !v);
-                  setModelMenuOpen(false);
-                  setUsageMenuOpen(false);
-                }}
-                title={
-                  room
-                    ? allowRelay
-                      ? "点击切换默认发言方、互 @ 接力开关与协作模式"
+              {room && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModeMenuOpen((v) => !v);
+                    setModelMenuOpen(false);
+                    setUsageMenuOpen(false);
+                  }}
+                  title={
+                    allowRelay
+                      ? "点击切换默认发言方与互 @ 自动接力开关"
                       : "当前已锁定单端（禁止自动唤醒另一方），点击调整"
-                    : "切换协作模式"
-                }
-                className="inline-flex h-8 min-w-0 max-w-[152px] items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--ink)] transition hover:border-[var(--border-strong)] sm:max-w-none sm:px-3 sm:text-[12px]"
-              >
-                {room && <AgentAvatar agent={activeSpeaker} size="xs" />}
-                <span className="truncate whitespace-nowrap">
-                  {room ? `${targetLabel} · ${activeMode.name}` : activeMode.name}
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
-              </button>
+                  }
+                  className="inline-flex h-8 min-w-0 max-w-[132px] items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--ink)] transition hover:border-[var(--border-strong)] sm:max-w-none sm:px-3 sm:text-[12px]"
+                >
+                  <AgentAvatar agent={activeSpeaker} size="xs" />
+                  <span className="truncate whitespace-nowrap">{targetLabel}</span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                </button>
+              )}
 
               {/* Unified Model & Tier Selector Pill */}
               <button

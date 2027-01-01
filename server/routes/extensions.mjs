@@ -8,6 +8,7 @@ import {
   unstageGitFile,
 } from "../git-diff.mjs";
 import { listWorkspaceDir, readWorkspaceFile } from "../workspace-files.mjs";
+import { buildFreshRoomCompactionPrompt, runWatchdogAudit } from "../watchdog.mjs";
 
 /**
  * Self-contained route handler for extension surfaces:
@@ -25,6 +26,7 @@ export async function handleExtensionRoutes(req, res, url, ctx) {
     sendJson,
     roomManager,
     handoffStore,
+    personaStore,
     watchMailboxManager,
     pendingElicitations,
     resolveTargetPeer,
@@ -37,7 +39,7 @@ export async function handleExtensionRoutes(req, res, url, ctx) {
     emitUpdate,
   } = ctx;
 
-  // Room shared memory
+  // Room shared memory / pinned guardrails
   const roomMemoryMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/memory$/);
   if (req.method === "POST" && roomMemoryMatch) {
     const roomId = decodeURIComponent(roomMemoryMatch[1]);
@@ -45,11 +47,149 @@ export async function handleExtensionRoutes(req, res, url, ctx) {
     try {
       const room = roomManager.updateMemory(roomId, body.content ?? "", {
         expectedVersion: body.expectedVersion ?? null,
+        memoryMode: body.memoryMode ?? null,
       });
       sendJson(res, 200, { ok: true, room });
     } catch (err) {
       sendJson(res, err?.status || 400, { error: err?.message || String(err) });
     }
+    return true;
+  }
+
+  // Independent cross-agent Watchdog Audit (isolated read-only clean context)
+  const roomAuditMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/audit$/);
+  if (req.method === "POST" && roomAuditMatch) {
+    const roomId = decodeURIComponent(roomAuditMatch[1]);
+    const room = roomManager.getRoom(roomId);
+    if (!room) {
+      sendJson(res, 404, { error: "未找到该房间" });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const audit = await runWatchdogAudit(room, {
+        auditor: body.auditor || "",
+        focus: body.focus || "",
+        model: body.model || "",
+      });
+      room.lastAudit = audit;
+      room.updatedAtMs = Date.now();
+      roomManager.save(room);
+      emitUpdate("room_updated");
+      sendJson(res, 200, { ok: true, audit, room });
+    } catch (err) {
+      sendJson(res, 500, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  // One-click fresh-context room compaction ("瘦身续跑": 16 KB handoff + preserve guardrails & plan)
+  const roomFreshMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/fresh-handoff$/);
+  if (req.method === "POST" && roomFreshMatch) {
+    const roomId = decodeURIComponent(roomFreshMatch[1]);
+    const room = roomManager.getRoom(roomId);
+    if (!room) {
+      sendJson(res, 404, { error: "未找到该房间" });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const targetSpeaker =
+      body.firstSpeaker === "codex" || body.firstSpeaker === "antigravity"
+        ? body.firstSpeaker
+        : room.firstSpeaker || "antigravity";
+    const includeMemory = body.includeMemory !== false;
+    const includePlan = body.includePlan !== false;
+    const allowRelay =
+      typeof body.allowAgentMentions === "boolean"
+        ? body.allowAgentMentions
+        : room.allowAgentMentions !== false;
+    const customTitle = String(body.title || "").trim().slice(0, 80);
+    const note = String(body.note || "").trim().slice(0, 1000);
+    try {
+      const packed = buildFreshRoomCompactionPrompt(room, { targetSpeaker, note });
+      const baseTitle = String(room.title || "对话").replace(/\s*·\s*续\d*$/, "");
+      const freshRoom = roomManager.createRoom({
+        title: customTitle || `${baseTitle} · 续`,
+        cwd: room.cwd,
+        firstSpeaker: targetSpeaker,
+        allowAgentMentions: allowRelay,
+        memory: includeMemory ? room.memory || "" : "",
+        memoryMode: includeMemory ? room.memoryMode || "on_change" : "on_change",
+        agentIdentities: room.agentIdentities || null,
+        plan: includePlan ? room.plan || null : null,
+        initialPrompt: packed.prompt,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        room: freshRoom,
+        byteLength: packed.byteLength,
+        totalTurns: packed.totalTurns,
+      });
+    } catch (err) {
+      sendJson(res, 500, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  // Per-room Agent Identities update (`POST /api/rooms/:id/identities`)
+  const roomIdentitiesMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/identities$/);
+  if (req.method === "POST" && roomIdentitiesMatch) {
+    const roomId = decodeURIComponent(roomIdentitiesMatch[1]);
+    const body = await readJsonBody(req);
+    try {
+      let identities = body.agentIdentities;
+      if (!identities && body.personaAssignments && personaStore) {
+        identities = personaStore.resolveAssignments(body.personaAssignments).identities;
+      }
+      const room = roomManager.updateIdentities(roomId, identities || {});
+      sendJson(res, 200, { ok: true, room });
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  // Personas & Team Presets Studio CRUD
+  if (personaStore && req.method === "GET" && url.pathname === "/api/personas") {
+    sendJson(res, 200, { ok: true, ...personaStore.snapshot() });
+    return true;
+  }
+  if (personaStore && req.method === "POST" && url.pathname === "/api/personas") {
+    const body = await readJsonBody(req);
+    try {
+      const persona = personaStore.upsertPersona(body);
+      emitUpdate("personas_updated");
+      sendJson(res, 200, { ok: true, persona, ...personaStore.snapshot() });
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+  const personaDelMatch = url.pathname.match(/^\/api\/personas\/([^/]+)$/);
+  if (personaStore && req.method === "DELETE" && personaDelMatch) {
+    const id = decodeURIComponent(personaDelMatch[1]);
+    const deleted = personaStore.deletePersona(id);
+    if (deleted) emitUpdate("personas_updated");
+    sendJson(res, deleted ? 200 : 404, { ok: deleted, ...personaStore.snapshot() });
+    return true;
+  }
+  if (personaStore && req.method === "POST" && url.pathname === "/api/teams") {
+    const body = await readJsonBody(req);
+    try {
+      const team = personaStore.upsertTeam(body);
+      emitUpdate("personas_updated");
+      sendJson(res, 200, { ok: true, team, ...personaStore.snapshot() });
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+  const teamDelMatch = url.pathname.match(/^\/api\/teams\/([^/]+)$/);
+  if (personaStore && req.method === "DELETE" && teamDelMatch) {
+    const id = decodeURIComponent(teamDelMatch[1]);
+    const deleted = personaStore.deleteTeam(id);
+    if (deleted) emitUpdate("personas_updated");
+    sendJson(res, deleted ? 200 : 404, { ok: deleted, ...personaStore.snapshot() });
     return true;
   }
 

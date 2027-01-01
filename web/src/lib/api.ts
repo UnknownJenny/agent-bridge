@@ -1,6 +1,8 @@
 import type {
+  AgentPersona,
   AgyRuntimeInfo,
   BridgePeer,
+  BridgeRoom,
   BridgeState,
   DoctorReport,
   GitFileDiffResponse,
@@ -9,7 +11,9 @@ import type {
   KeepAwakeStatus,
   QuotaSnapshot,
   RemoteInfo,
+  RoomAgentIdentity,
   RoomMessage,
+  TeamPreset,
   TranscriptTurn,
   TunnelStatus,
   WorkspaceFileResponse,
@@ -168,10 +172,12 @@ export async function updateRoomMemory(
   roomId: string,
   content: string,
   expectedVersion?: number,
+  memoryMode?: "on_change" | "every_turn",
 ): Promise<{ ok: boolean }> {
   return postJson(`/api/rooms/${encodeURIComponent(roomId)}/memory`, {
     content,
     ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+    ...(memoryMode ? { memoryMode } : {}),
   });
 }
 
@@ -256,6 +262,72 @@ export async function fetchWorkspaceFile(
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
+}
+
+export async function runRoomWatchdogAudit(
+  roomId: string,
+  payload: { auditor?: "antigravity" | "codex"; focus?: string; model?: string } = {},
+): Promise<{
+  ok: boolean;
+  audit?: BridgeRoom["lastAudit"];
+  room?: BridgeRoom;
+  error?: string;
+}> {
+  return postJson(`/api/rooms/${encodeURIComponent(roomId)}/audit`, payload);
+}
+
+export async function createFreshHandoffRoom(
+  roomId: string,
+  payload: {
+    title?: string;
+    firstSpeaker?: "antigravity" | "codex";
+    allowAgentMentions?: boolean;
+    includeMemory?: boolean;
+    includePlan?: boolean;
+    note?: string;
+  } = {},
+): Promise<{
+  ok: boolean;
+  room?: BridgeRoom;
+  byteLength?: number;
+  totalTurns?: number;
+  error?: string;
+}> {
+  return postJson(`/api/rooms/${encodeURIComponent(roomId)}/fresh-handoff`, payload);
+}
+
+export async function savePersonaApi(
+  persona: Partial<AgentPersona>,
+): Promise<{ ok: boolean; persona?: AgentPersona; personas?: AgentPersona[]; teams?: TeamPreset[] }> {
+  return postJson("/api/personas", persona as Record<string, unknown>);
+}
+
+export async function deletePersonaApi(
+  id: string,
+): Promise<{ ok: boolean; personas?: AgentPersona[]; teams?: TeamPreset[] }> {
+  return deleteJson(`/api/personas/${encodeURIComponent(id)}`);
+}
+
+export async function saveTeamApi(
+  team: Partial<TeamPreset>,
+): Promise<{ ok: boolean; team?: TeamPreset; personas?: AgentPersona[]; teams?: TeamPreset[] }> {
+  return postJson("/api/teams", team as Record<string, unknown>);
+}
+
+export async function deleteTeamApi(
+  id: string,
+): Promise<{ ok: boolean; personas?: AgentPersona[]; teams?: TeamPreset[] }> {
+  return deleteJson(`/api/teams/${encodeURIComponent(id)}`);
+}
+
+export async function updateRoomIdentitiesApi(
+  roomId: string,
+  payload: {
+    agentIdentities?: Record<string, RoomAgentIdentity>;
+    personaAssignments?: Record<string, string | null>;
+  },
+): Promise<{ ok: boolean; room?: BridgeRoom }> {
+  return postJson(`/api/rooms/${encodeURIComponent(roomId)}/identities`, payload);
 }
 
 export async function uploadImageFile(file: File): Promise<{ path: string; previewUrl: string }> {

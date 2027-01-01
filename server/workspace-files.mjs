@@ -128,7 +128,7 @@ export function readWorkspaceFile(cwd, relPath) {
   }
 
   const ext = path.extname(absPath).toLowerCase();
-  const isImage = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"].includes(ext);
+  const isImage = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico"].includes(ext);
   const readBytes = Math.min(st.size, MAX_PREVIEW_BYTES);
   const buf = Buffer.alloc(readBytes);
   if (readBytes > 0) {

@@ -7,11 +7,14 @@ import {
   ArrowRightLeft,
   BookOpen,
   Check,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
   FolderOpen,
   Pencil,
+  ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -22,7 +25,7 @@ import type {
   WorkspacePrefs,
 } from "@/lib/types";
 import { NativeHistoryActions } from "./NativeHistoryActions";
-import { handoffSession, postJson, updateRoomMemory } from "@/lib/api";
+import { handoffSession, postJson } from "@/lib/api";
 
 interface MoreDrawerProps {
   open: boolean;
@@ -36,6 +39,7 @@ interface MoreDrawerProps {
   onDeletePeer: (peer: BridgePeer) => void;
   onToast?: (msg: string) => void;
   onHistoryChanged: (sessionKey?: string) => Promise<void>;
+  onOpenRoomTool?: (tool: "rules" | "audit" | "fresh") => void;
   onHandoffCreated?: (targetSessionKey: string, targetClient: "codex" | "antigravity") => Promise<void>;
 }
 
@@ -51,18 +55,49 @@ export function MoreDrawer({
   onDeletePeer,
   onToast,
   onHistoryChanged,
+  onOpenRoomTool,
   onHandoffCreated,
 }: MoreDrawerProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [memoryDraft, setMemoryDraft] = useState("");
-  const [savingMemory, setSavingMemory] = useState(false);
   const [handoffTarget, setHandoffTarget] = useState<"codex" | "antigravity">("codex");
   const [handoffNote, setHandoffNote] = useState("");
   const [handoffBusy, setHandoffBusy] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState(360);
+  const [resizingDrawer, setResizingDrawer] = useState(false);
 
   useEffect(() => {
-    setMemoryDraft(room?.memory || "");
-  }, [room?.id, room?.memoryVersion, room?.memory]);
+    try {
+      const saved = parseInt(localStorage.getItem("agent-bridge:moreDrawerWidth") || "", 10);
+      if (saved >= 300 && saved <= 640) setDrawerWidth(saved);
+    } catch {}
+  }, []);
+
+  const startResizeDrawer = (startX: number) => {
+    const startW = drawerWidth;
+    setResizingDrawer(true);
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    let latest = startW;
+    const onMove = (ev: MouseEvent) => {
+      const maxW = Math.min(640, Math.max(340, window.innerWidth - 40));
+      latest = Math.max(300, Math.min(maxW, Math.round(startW - (ev.clientX - startX))));
+      setDrawerWidth(latest);
+    };
+    const onUp = () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      setResizingDrawer(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      try {
+        localStorage.setItem("agent-bridge:moreDrawerWidth", String(latest));
+      } catch {}
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     if (peer) {
@@ -72,20 +107,6 @@ export function MoreDrawer({
   }, [peer?.id, peer?.client]);
 
   if (!open) return null;
-
-  const handleSaveMemory = async () => {
-    if (!room) return;
-    setSavingMemory(true);
-    try {
-      await updateRoomMemory(room.id, memoryDraft, room.memoryVersion ?? 0);
-      onToast?.("已更新畅聊室共享记忆");
-      await onHistoryChanged();
-    } catch (err) {
-      onToast?.(err instanceof Error ? err.message : "保存共享记忆失败");
-    } finally {
-      setSavingMemory(false);
-    }
-  };
 
   const handleHandoff = async () => {
     if (!peer) return;
@@ -140,9 +161,38 @@ export function MoreDrawer({
       onClick={onClose}
     >
       <div
-        className="flex h-full w-full max-w-[360px] flex-col bg-[var(--bg-sidebar)] shadow-2xl"
+        style={{ width: `min(92vw, ${drawerWidth}px)` }}
+        className={`relative flex h-full flex-col bg-[var(--bg-sidebar)] shadow-2xl ${
+          resizingDrawer ? "" : "transition-[width] duration-150"
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Left drag resize handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整详情抽屉宽度"
+          title="拖动调整宽度（双击还原默认）"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            startResizeDrawer(e.clientX);
+          }}
+          onDoubleClick={() => {
+            setDrawerWidth(360);
+            try {
+              localStorage.setItem("agent-bridge:moreDrawerWidth", "360");
+            } catch {}
+          }}
+          className="group/resizer absolute top-0 -left-[4px] z-20 h-full w-[9px] cursor-col-resize"
+        >
+          <div
+            className={`mx-auto h-full w-[2px] transition-colors ${
+              resizingDrawer
+                ? "bg-[var(--accent-ink)]"
+                : "bg-transparent group-hover/resizer:bg-[var(--border-strong)]"
+            }`}
+          />
+        </div>
         <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
           <span className="text-[14px] font-bold text-[var(--ink)]">当前会话详情</span>
           <button
@@ -208,36 +258,94 @@ export function MoreDrawer({
             </>
           )}
 
-          {/* Room Shared Memory Card */}
-          {room && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 space-y-2.5 text-[12.5px]">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-                  <BookOpen className="h-3.5 w-3.5" />
-                  畅聊室共享记忆
-                </span>
-                <span className="rounded-full bg-[var(--bg-soft)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]">
-                  v{room.memoryVersion || 0}
-                </span>
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-                记录双方共识、约束或关键文件路径。仅在版本变更或 <code>/compact</code> 压缩后自动增量注入，不浪费 Token。
-              </p>
-              <textarea
-                rows={4}
-                value={memoryDraft}
-                onChange={(e) => setMemoryDraft(e.target.value)}
-                placeholder="例如：本任务严禁修改数据库 schema；核心入口在 server/acp-room.mjs…"
-                className="w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] px-3 py-2 text-[12px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--ink-2)]"
-              />
-              <button
-                type="button"
-                disabled={savingMemory || memoryDraft === (room.memory || "")}
-                onClick={() => void handleSaveMemory()}
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] py-1.5 text-[12px] font-medium text-[var(--ink)] transition hover:bg-[var(--bg-soft)] disabled:opacity-40"
-              >
-                {savingMemory ? "保存中…" : "保存共享记忆"}
-              </button>
+          {/* Clean Room Tools Entry Card (each opens a dedicated configurable modal!) */}
+          {room && onOpenRoomTool && (
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-2 space-y-1">
+              {(() => {
+                const ruleCount = String(room.memory || "")
+                  .split(/\r?\n/)
+                  .map((l) => l.replace(/^\s*[-*•]\s*/, "").trim())
+                  .filter(Boolean).length;
+                const modeText = room.memoryMode === "every_turn" ? "每轮提醒" : "改动提醒";
+                const auditLabel = room.lastAudit
+                  ? room.lastAudit.verdict === "PASS"
+                    ? "上次：没问题"
+                    : room.lastAudit.verdict === "BLOCK"
+                      ? "上次：有关键问题"
+                      : "上次：有偏离"
+                  : "可选 AI 与检查重点";
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenRoomTool("rules");
+                      }}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-[var(--bg-sidebar)]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <BookOpen className="h-4 w-4 shrink-0 text-[var(--ink-2)]" />
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-[var(--ink)]">
+                            重要要求（别忘了）
+                          </div>
+                          <div className="truncate text-[11px] text-[var(--muted)]">
+                            {ruleCount > 0 ? `已设 ${ruleCount} 条 · ${modeText}` : "设置约束与提醒频率"}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={(room.turnCount || 0) === 0}
+                      onClick={() => {
+                        onClose();
+                        onOpenRoomTool("audit");
+                      }}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-[var(--bg-sidebar)] disabled:opacity-40"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--ink-2)]" />
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-[var(--ink)]">
+                            让另一个 AI 帮忙复核
+                          </div>
+                          <div className="truncate text-[11px] text-[var(--muted)]">
+                            {auditLabel}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={(room.turnCount || 0) === 0}
+                      onClick={() => {
+                        onClose();
+                        onOpenRoomTool("fresh");
+                      }}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-[var(--bg-sidebar)] disabled:opacity-40"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Sparkles className="h-4 w-4 shrink-0 text-[var(--ink-2)]" />
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-[var(--ink)]">
+                            带进度开新对话
+                          </div>
+                          <div className="truncate text-[11px] text-[var(--muted)]">
+                            自定标题、发言方与继承项，旧对话保留
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           )}
           {/* Room Archive & Full Resume IDs */}

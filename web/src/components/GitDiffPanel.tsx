@@ -7,6 +7,8 @@ import {
   FileCode2,
   GitBranch,
   Minus,
+  PanelRight,
+  PictureInPicture2,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -20,6 +22,7 @@ import {
   stageGitFileApi,
   unstageGitFileApi,
 } from "@/lib/api";
+import { ResizableSideDock } from "./ui/ResizableSideDock";
 import { WorkspaceFilesView } from "./WorkspaceFilesView";
 
 interface GitDiffPanelProps {
@@ -176,91 +179,105 @@ export function GitDiffPanel({
   };
 
   return (
-    <aside
-      style={{ width: `${desktopWidth}px` }}
-      className={`fixed inset-y-0 right-0 z-40 flex max-w-full shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-sidebar)] shadow-2xl lg:static lg:z-auto lg:shadow-none ${
-        resizing ? "" : "transition-[width] duration-150"
-      }`}
+    <ResizableSideDock
+      open={open}
+      storageKey="agent-bridge:diffFloatRect"
+      desktopWidth={desktopWidth}
+      resizing={resizing}
+      onStartResize={onStartResize}
+      onResetWidth={onResetWidth}
+      onClose={onClose}
+      ariaLabel="文件与变更面板"
     >
-      {/* Left drag resize handle */}
-      <div
-        onMouseDown={(e) => {
-          e.preventDefault();
-          onStartResize(e.clientX);
-        }}
-        onDoubleClick={onResetWidth}
-        title="拖拽调整宽度（双击还原）"
-        className="absolute inset-y-0 left-0 z-20 hidden w-1.5 cursor-col-resize bg-transparent transition hover:bg-[var(--border)] lg:block"
-      />
-
-      {/* Header: IDE-style [变更 Diff | 项目文件] dual tab */}
-      <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-soft)] p-0.5 text-[11.5px]">
-            <button
-              type="button"
-              onClick={() => setPanelTab("diff")}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
-                panelTab === "diff"
-                  ? "bg-[var(--bg-surface)] font-semibold text-[var(--ink)] shadow-2xs"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              <span>变更</span>
-              {status?.isRepo && status.totals.count > 0 && (
-                <span className="font-mono text-[10.5px] tabular-nums opacity-75">
-                  {status.totals.count}
+      {({ floating, toggleFloating, onHeaderPointerDown }) => (
+        <aside className="flex h-full w-full flex-col bg-[var(--bg-sidebar)] text-[var(--ink)]">
+          {/* Header: IDE-style [变更 Diff | 项目文件] dual tab (draggable to detach/float!) */}
+          <div
+            onPointerDown={onHeaderPointerDown}
+            onDoubleClick={(e) => {
+              if (!(e.target as HTMLElement).closest("button")) toggleFloating();
+            }}
+            title={floating ? "按住标题栏拖动，双击贴回右侧" : "按住标题栏向外拖可浮动，双击切换浮动"}
+            className="flex h-[52px] shrink-0 touch-none select-none items-center justify-between gap-2 border-b border-[var(--border)] px-3 cursor-grab active:cursor-grabbing"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-soft)] p-0.5 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={() => setPanelTab("diff")}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                    panelTab === "diff"
+                      ? "bg-[var(--bg-surface)] font-semibold text-[var(--ink)] shadow-2xs"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  <span>变更</span>
+                  {status?.isRepo && status.totals.count > 0 && (
+                    <span className="font-mono text-[10.5px] tabular-nums opacity-75">
+                      {status.totals.count}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPanelTab("files")}
+                  className={`rounded-full px-2.5 py-1 transition ${
+                    panelTab === "files"
+                      ? "bg-[var(--bg-surface)] font-semibold text-[var(--ink)] shadow-2xs"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  文件
+                </button>
+              </div>
+              {panelTab === "diff" && status?.branch && (
+                <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-full bg-[var(--bg-soft)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ink-2)]">
+                  <GitBranch className="h-3 w-3 shrink-0 opacity-70" />
+                  <span className="truncate">{status.branch}</span>
                 </span>
               )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPanelTab("files")}
-              className={`rounded-full px-2.5 py-1 transition ${
-                panelTab === "files"
-                  ? "bg-[var(--bg-surface)] font-semibold text-[var(--ink)] shadow-2xs"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              文件
-            </button>
+              {panelTab === "diff" && status?.isRepo && (status.totals.added > 0 || status.totals.deleted > 0) && (
+                <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                  <span className="text-emerald-600 dark:text-emerald-400">+{status.totals.added}</span>{" "}
+                  <span className="text-rose-600 dark:text-rose-400">-{status.totals.deleted}</span>
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (panelTab === "diff") void loadStatus();
+                  else setFilesRefreshTick((n) => n + 1);
+                }}
+                disabled={panelTab === "diff" && loading}
+                title={panelTab === "diff" ? "刷新 Git 状态" : "刷新文件树"}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)] disabled:opacity-40"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${panelTab === "diff" && loading ? "animate-spin" : ""}`} />
+              </button>
+              <button
+                type="button"
+                onClick={toggleFloating}
+                title={floating ? "贴回右侧分栏" : "移出为自由浮动窗口"}
+                className="hidden h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)] lg:flex"
+              >
+                {floating ? (
+                  <PanelRight className="h-3.5 w-3.5" />
+                ) : (
+                  <PictureInPicture2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                title="关闭右侧面板"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--bg-soft)] hover:text-[var(--ink)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
-          {panelTab === "diff" && status?.branch && (
-            <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-full bg-[var(--bg-soft)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ink-2)]">
-              <GitBranch className="h-3 w-3 shrink-0 opacity-70" />
-              <span className="truncate">{status.branch}</span>
-            </span>
-          )}
-          {panelTab === "diff" && status?.isRepo && (status.totals.added > 0 || status.totals.deleted > 0) && (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums">
-              <span className="text-emerald-600 dark:text-emerald-400">+{status.totals.added}</span>{" "}
-              <span className="text-rose-600 dark:text-rose-400">-{status.totals.deleted}</span>
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              if (panelTab === "diff") void loadStatus();
-              else setFilesRefreshTick((n) => n + 1);
-            }}
-            disabled={panelTab === "diff" && loading}
-            title={panelTab === "diff" ? "刷新 Git 状态" : "刷新文件树"}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-soft)] text-[var(--ink-2)] hover:opacity-80 disabled:opacity-40"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${panelTab === "diff" && loading ? "animate-spin" : ""}`} />
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            title="关闭右侧面板"
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-soft)] text-[var(--ink-2)] hover:opacity-80"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
 
       {/* Body */}
       {panelTab === "files" ? (
@@ -491,5 +508,7 @@ export function GitDiffPanel({
         </div>
       )}
     </aside>
+      )}
+    </ResizableSideDock>
   );
 }

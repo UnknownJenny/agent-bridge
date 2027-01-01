@@ -20,6 +20,7 @@ export function runCodexTurn({
   onChunk,
   onThought,
   onActivity,
+  onPlan,
   onUsage,
   onStatus,
   onProcess,
@@ -175,6 +176,20 @@ export function runCodexTurn({
               onThought?.(Array.from(reasoningItems.values()).join("\n\n"));
             }
             onStatus?.("Codex 正在思考…");
+          } else if (item.type === "todo_list" && Array.isArray(item.items)) {
+            const normalized = item.items
+              .map((t) => ({
+                content: String(t?.text || t?.content || t?.title || "").trim(),
+                status:
+                  t?.completed === true || t?.status === "completed" || t?.status === "done"
+                    ? "completed"
+                    : t?.status === "in_progress"
+                      ? "in_progress"
+                      : "pending",
+              }))
+              .filter((e) => e.content)
+              .slice(0, 24);
+            if (normalized.length > 0) onPlan?.(normalized);
           } else if (item.type === "mcp_tool_call") {
             onActivity?.({
               id: item.id || `mcp_${item.tool || ""}`,

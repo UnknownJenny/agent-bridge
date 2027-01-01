@@ -271,7 +271,13 @@ export function WorkspaceFilesView({
               <img
                 src={`/api/local-image?path=${encodeURIComponent(fileData.absPath)}`}
                 alt={fileData.name || "preview"}
-                className="max-h-[520px] max-w-full rounded-xl border border-[var(--border)]"
+                onClick={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("agent-bridge:preview-file", { detail: { path: fileData.absPath } }),
+                  );
+                }}
+                title="点击放大预览"
+                className="max-h-[520px] max-w-full cursor-zoom-in rounded-xl border border-[var(--border)] bg-[var(--bg-sidebar)] object-contain"
               />
             </div>
           ) : fileData?.isBinary ? (
